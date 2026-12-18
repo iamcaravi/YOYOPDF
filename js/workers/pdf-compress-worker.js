@@ -75,9 +75,9 @@ async function loadPdfSafe(bytes, extraOpts = {}, timeoutMs = 20000) {
 // and the main-thread page script are two separate global scopes with no
 // module system connecting them in this project.
 const COMPRESS_PRESETS = {
-  high:      { quality: 0.92, maxDim: 3000, protectDocuments: true },
-  recommended: { quality: 0.75, documentQuality: 0.82, maxDim: 2200, protectDocuments: true },
-  max:       { quality: 0.55, maxDim: 1400, protectDocuments: false },
+  high:      { quality: 0.92, maxDim: 3000, protectDocuments: true, docMaxDim: 2800 },
+  recommended: { quality: 0.72, documentQuality: 0.72, maxDim: 1400, protectDocuments: true, docMaxDim: 1400 }, // strong colour default (was 2800px/q0.82 floor: 13MB scan shrank only ~4%)
+  max:       { quality: 0.66, maxDim: 900, protectDocuments: false }, // extra-strong colour
 };
 const DOC_PAGE_MIN_LONG_EDGE = 2800;
 // Compress PDF V2 pixel classifier - byte-for-byte the same constants and
@@ -539,7 +539,7 @@ async function recompressPdfImages(pdfBytes, presetName, onImageProgress){
       }
       if(isDocument) stats.documentPages++;
       const effectiveMaxDim = isDocument
-        ? Math.max(preset.maxDim, DOC_PAGE_MIN_LONG_EDGE)
+        ? Math.max(preset.maxDim, preset.docMaxDim || DOC_PAGE_MIN_LONG_EDGE)
         : preset.maxDim;
       const quality = (isDocument && preset.documentQuality) ? preset.documentQuality : preset.quality;
       if(longest > effectiveMaxDim){
@@ -594,8 +594,8 @@ async function compressToTarget(pdfBytes, targetBytes, onProgress){
   }
   const MAX_ITERATIONS = 6;
   const presetAt = t => ({
-    quality: COMPRESS_PRESETS.high.quality - t*(COMPRESS_PRESETS.high.quality-0.3),
-    maxDim: Math.round(COMPRESS_PRESETS.high.maxDim - t*(COMPRESS_PRESETS.high.maxDim-700)),
+    quality: COMPRESS_PRESETS.high.quality - t*(COMPRESS_PRESETS.high.quality-0.5),
+    maxDim: Math.round(COMPRESS_PRESETS.high.maxDim - t*(COMPRESS_PRESETS.high.maxDim-600)),
   });
   let lo=0, hi=1, best=null, bestUnder=null;
   for(let i=0;i<MAX_ITERATIONS;i++){
