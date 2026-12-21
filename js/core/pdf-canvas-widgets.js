@@ -197,9 +197,26 @@ function adaptivePageRenderTimeoutMs(widthPx, heightPx){
  *   adaptive value - see that function's own comment for why).
  * @returns {Promise<HTMLCanvasElement>} rejects on timeout.
  */
+/**
+ * Caps the render scale so one page never becomes an enormous canvas.
+ * Large-format scanned sheets (e.g. a 1619x1145pt map page at High
+ * quality scale 3 = ~16.7 megapixels) could crash the pdf.js worker,
+ * surfacing as "Cannot read properties of null (reading
+ * 'sendWithPromise')" and failing the whole conversion. Ordinary pages
+ * are far below both caps and render at the requested scale unchanged.
+ */
+function cappedRenderScale(pageWidth, pageHeight, scale){
+  const MAX_CANVAS_PIXELS = 12000000;
+  const MAX_CANVAS_DIMENSION = 8192;
+  if(!(pageWidth > 0) || !(pageHeight > 0) || !(scale > 0)) return scale;
+  const byArea = Math.sqrt(MAX_CANVAS_PIXELS / (pageWidth * pageHeight));
+  const byDimension = MAX_CANVAS_DIMENSION / Math.max(pageWidth, pageHeight);
+  return Math.min(scale, byArea, byDimension);
+}
 async function renderPdfPageCanvas(pdoc, pageNum, scale, timeoutMs=null){
   const page = await pdoc.getPage(pageNum);
-  const vp = page.getViewport({scale});
+  const baseVp = page.getViewport({scale:1});
+  const vp = page.getViewport({scale:cappedRenderScale(baseVp.width, baseVp.height, scale)});
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(vp.width));
   canvas.height = Math.max(1, Math.round(vp.height));
@@ -214,6 +231,10 @@ async function renderPdfPageCanvas(pdoc, pageNum, scale, timeoutMs=null){
         timeoutId = setTimeout(() => { timedOut = true; reject(new Error("Page render timed out")); }, effectiveTimeoutMs);
       })
     ]);
+    // Free this page's decoded images/operator list before the next page
+    // renders - on a long scanned document the cache otherwise grows
+    // page after page until the worker runs out of memory.
+    try{ page.cleanup(); }catch(_){}
     return canvas;
   }catch(error){
     try{ renderTask.cancel(); }catch(_){}

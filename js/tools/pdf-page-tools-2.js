@@ -1407,7 +1407,10 @@ TOOLS.pdf2jpg = function(){
     const out=document.getElementById("out"); out.innerHTML=statusEl(t("toolPdf2jpg.statusRenderingPages"));
     await ensureJSZip();
     const bytes=await file.arrayBuffer();
-    const pdoc = operation.track(await loadPdfJsSafe({data:bytes}));
+    // pdf.js transfers (detaches) the buffer it is given, so keep a copy
+    // to reload the document from if a page render kills the worker.
+    const bytesCopy = bytes.slice(0);
+    let pdoc = operation.track(await loadPdfJsSafe({data:bytes}));
     const outMode = document.getElementById("pdf2jpgMode").value;
     const outFmt = document.getElementById("pdf2jpgFormat").value;
     const outScale = parseInt(document.getElementById("pdf2jpgQuality").value, 10) || 2;
@@ -1434,7 +1437,25 @@ TOOLS.pdf2jpg = function(){
         // adaptivePageRenderTimeoutMs in pdf-canvas-widgets.js) rather
         // than one flat value too short for large/complex pages - that
         // was the real cause of valid PDFs being misreported as broken.
-        const canvas = await renderPdfPageCanvas(pdoc, i, outScale);
+        const canvas = await (async ()=>{
+          // A very large scanned page can crash the pdf.js worker
+          // ("Cannot read properties of null (reading 'sendWithPromise')"),
+          // which poisons the whole document. Reload the document and
+          // retry the page at a lower scale instead of failing the
+          // entire conversion.
+          const scales = [...new Set([outScale, Math.max(1, outScale/2), 1])];
+          let lastError = null;
+          for(const s of scales){
+            try{ return await renderPdfPageCanvas(pdoc, i, s); }
+            catch(err){
+              lastError = err;
+              if(s === scales[scales.length-1]) break;
+              try{ pdoc = operation.track(await loadPdfJsSafe({data:bytesCopy.slice(0)})); }
+              catch(_){ break; }
+            }
+          }
+          throw lastError;
+        })();
         const mime = outFmt === "png" ? "image/png" : "image/jpeg";
         const blob = await new Promise(res=>canvas.toBlob(res, mime, 0.92));
         if(i===1) firstBlob=blob;
