@@ -484,6 +484,7 @@ TOOLS.split = function(){
           if(data[p]<245 || data[p+1]<245 || data[p+2]<245) nonWhite++;
         }
         blanks.push((nonWhite/(data.length/4)) < 0.004);
+        try{ page.cleanup(); }catch(_){}
       }catch(e){ blanks.push(false); }
       if(onProgress) onProgress(i, pdoc.numPages);
     }
@@ -614,7 +615,7 @@ TOOLS.split = function(){
         partBytes.push(b);
         zip.file(`part_${i+1}.pdf`, b);
       }
-      const zipBlob = await zip.generateAsync({type:"blob"});
+      const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
       const outName = suffixedName(file, "split_parts", "zip");
       if(!operation.isCurrent()) return;
       const {url} = downloadBlob(zipBlob, outName);
@@ -957,7 +958,7 @@ TOOLS.compress = function(){
           totalCompressed += finalBytes.length;
           perFileResults.push({name: files[i].name, originalSize: bytes.byteLength, compressedSize: finalBytes.length, usedOriginal});
         }
-        const zipBlob = await zip.generateAsync({type:"blob"});
+        const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
         const outName = "compressed_pdfs.zip";
         if(!operation.isCurrent()) return;
         const {url} = downloadBlob(zipBlob, outName);
@@ -1211,7 +1212,7 @@ TOOLS.rotate = function(){
     await ensureJSZip();
     const zip = new JSZip();
     for(const o of outputs) zip.file(suffixedName(o.file, "rotated", "pdf"), o.bytes);
-    const zipBlob = await zip.generateAsync({type:"blob"});
+    const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
     const outName = "rotated_pdfs.zip";
     if(!operation.isCurrent()) return;
     const {url}=downloadBlob(zipBlob,outName);
@@ -1602,7 +1603,7 @@ TOOLS.extractpages = function(){
       const partDoc = await buildPdfFromPages(doc, groups[i]);
       zip.file(`page_${groups[i][0].index+1}.pdf`, await partDoc.save());
     }
-    const zipBlob = await zip.generateAsync({type:"blob"});
+    const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
     const outName = suffixedName(file, "extracted_parts", "zip");
     if(!operation.isCurrent()) return;
     const {url}=downloadBlob(zipBlob,outName);

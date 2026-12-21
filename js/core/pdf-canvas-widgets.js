@@ -101,25 +101,35 @@ function drawCropHandles(ctx, r){
  * @returns {Promise<{canvas: HTMLCanvasElement|null, numPages: number}>}
  *   `canvas` is null and `numPages` is 0 on timeout/failure.
  */
-async function pdfThumb(bytes, pageNum=1, maxH=110, timeoutMs=8000){
+async function pdfThumb(bytes, pageNum=1, maxH=110, timeoutMs=null){
   let loadingTask = null;
   let doc = null;
   let renderTask = null;
   let timeoutId = null;
+  // A flat 8s for load+render routinely timed out on large scanned files,
+  // silently losing the preview; scale with file size instead.
+  if(timeoutMs == null){
+    const mb = (bytes?.byteLength ?? bytes?.length ?? 0) / (1024*1024);
+    timeoutMs = Math.min(30000, 8000 + Math.round(mb) * 400);
+  }
   try {
+    if(typeof pdfjsLib === "undefined" && typeof ensurePDFJS === "function") await ensurePDFJS();
     loadingTask = pdfjsLib.getDocument({data:bytes});
     const work = (async ()=>{
       doc = await loadingTask.promise;
       if(!doc.numPages || pageNum < 1 || pageNum > doc.numPages) throw new Error("Invalid PDF page");
       const page = await doc.getPage(pageNum);
       const vp1 = page.getViewport({scale:1});
-      const scale = maxH/vp1.height;
+      // Cap width as well as height: a wide-format sheet otherwise makes
+      // an enormous thumbnail canvas.
+      const scale = Math.min(maxH/vp1.height, 480/vp1.width);
       const vp = page.getViewport({scale});
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(vp.width));
       canvas.height = Math.max(1, Math.round(vp.height));
       renderTask = page.render({canvasContext:canvas.getContext("2d"), viewport:vp});
       await renderTask.promise;
+      try{ page.cleanup(); }catch(_){}
       return {canvas, numPages:doc.numPages};
     })();
 
@@ -214,7 +224,12 @@ function cappedRenderScale(pageWidth, pageHeight, scale){
   return Math.min(scale, byArea, byDimension);
 }
 async function renderPdfPageCanvas(pdoc, pageNum, scale, timeoutMs=null){
-  const page = await pdoc.getPage(pageNum);
+  // getPage() gets a timeout too: a dead/busy worker otherwise hangs here
+  // forever, outside the render timeout below.
+  const page = await Promise.race([
+    pdoc.getPage(pageNum),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("Page render timed out")), 60000)),
+  ]);
   const baseVp = page.getViewport({scale:1});
   const vp = page.getViewport({scale:cappedRenderScale(baseVp.width, baseVp.height, scale)});
   const canvas = document.createElement("canvas");
@@ -245,6 +260,7 @@ async function renderPdfPageCanvas(pdoc, pageNum, scale, timeoutMs=null){
     // the console on every single timeout, unrelated noise on top of the
     // real error already being thrown here.
     if(timedOut) renderTask.promise.catch(()=>{});
+    try{ page.cleanup(); }catch(_){}
     throw error;
   }finally{
     if(timeoutId) clearTimeout(timeoutId);
@@ -576,10 +592,26 @@ async function buildPageGrid(container, bytesOrSources, {mode="reorder", removab
   // canvas once it's actually scrolled near view. Declared before the
   // initial build loop (instead of after, as originally) so appendCard()
   // above can register newly-built cards with it too.
+  // Render queue: at most 3 thumbnail renders at once. Without this, a
+  // fast scroll (or zoom-out) on a scanned document fires dozens of
+  // concurrent full-image decodes into the single pdf.js worker.
+  let activeRenders = 0;
+  const renderQueue = [];
+  function queueRender(card){
+    renderQueue.push(card);
+    const pump = () => {
+      while(activeRenders < 3 && renderQueue.length){
+        const next = renderQueue.shift();
+        activeRenders++;
+        renderCardCanvas(next).catch(()=>{}).finally(()=>{ activeRenders--; pump(); });
+      }
+    };
+    pump();
+  }
   const renderObserver = new IntersectionObserver((entries)=>{
     entries.forEach(entry=>{
       if(!entry.isIntersecting) return;
-      renderCardCanvas(entry.target);
+      queueRender(entry.target);
       renderObserver.unobserve(entry.target);
     });
   }, {root:null, rootMargin:"600px 0px 600px 0px", threshold:0});
@@ -598,7 +630,7 @@ async function buildPageGrid(container, bytesOrSources, {mode="reorder", removab
   // PDF's own page-viewport KEEP_RADIUS eviction. Mid-drag/selected cards
   // are left alone rather than yanking a canvas out from under an
   // in-progress interaction.
-  const evictLargeDocs = numPages > 60;
+  const evictLargeDocs = numPages > 30;
   const evictObserver = evictLargeDocs ? new IntersectionObserver((entries)=>{
     entries.forEach(entry=>{
       if(entry.isIntersecting) return;
@@ -916,22 +948,38 @@ async function splitBySize(srcDoc, maxBytes, onProgress, liveIndexRotation){
     ? Array.from({length:total}, (_,i)=>i).filter(i=>liveIndexRotation.has(i))
     : Array.from({length:total}, (_,i)=>i);
   const groups = [];
-  let current = [];
-  for(let k=0;k<liveIndices.length;k++){
-    const i = liveIndices[k];
-    const rotation = liveIndexRotation ? liveIndexRotation.get(i) : 0;
-    const candidate = [...current, {index:i, rotation}];
+  // Binary-search each group's end instead of rebuilding+saving the
+  // growing candidate for every page (O(n^2) saves - minutes of freeze
+  // on a 50-page scanned file). Each probe is one build+save; a group
+  // needs O(log n) probes. A single page over the limit still forms its
+  // own group.
+  const sizeOf = async (indices) => {
+    const candidate = indices.map(i => ({index:i, rotation: liveIndexRotation ? liveIndexRotation.get(i) : 0}));
     const doc = await buildPdfFromPages(srcDoc, candidate);
-    const bytes = await doc.save();
-    if(bytes.length > maxBytes && current.length > 0){
-      groups.push(current);
-      current = [{index:i, rotation}];
-    } else {
-      current = candidate;
+    return (await doc.save()).length;
+  };
+  let start = 0;
+  while(start < liveIndices.length){
+    let lo = start + 1, hi = liveIndices.length, best = start + 1;
+    // Exponential probe first so small groups don't pay full binary search.
+    let probe = start + 1;
+    while(probe <= liveIndices.length){
+      if(await sizeOf(liveIndices.slice(start, probe)) <= maxBytes){
+        best = probe;
+        if(probe === liveIndices.length) break;
+        probe = Math.min(liveIndices.length, start + (probe - start) * 2);
+      } else break;
     }
-    if(onProgress) onProgress(k+1, liveIndices.length);
+    lo = best; hi = Math.min(liveIndices.length, probe);
+    while(lo < hi){
+      const mid = Math.ceil((lo + hi) / 2);
+      if(await sizeOf(liveIndices.slice(start, mid)) <= maxBytes){ best = mid; lo = mid; }
+      else hi = mid - 1;
+    }
+    groups.push(liveIndices.slice(start, best).map(i => ({index:i, rotation: liveIndexRotation ? liveIndexRotation.get(i) : 0})));
+    start = best;
+    if(onProgress) onProgress(start, liveIndices.length);
   }
-  if(current.length) groups.push(current);
   return groups;
 }
 /* Root cause of drops being intermittently ignored (confirmed by directly

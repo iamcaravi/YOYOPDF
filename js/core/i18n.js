@@ -429,6 +429,7 @@
     "toolPdf2jpg.statusConvertingPage":"Converting page {{n}} of {{total}}...",
     "toolPdf2jpg.errCouldNotRender":"Could not render this PDF ({{msg}}). Try a different file.",
     "toolPdf2jpg.errPageTimedOut":"Page {{page}} is taking unusually long to render (the PDF may be very complex or your device may be low on memory). Please try again, or try a smaller/simpler file.",
+    "toolPdf2jpg.errLoadFailed":"Could not load the converter or open this PDF ({{msg}}). Check your internet connection and try again - if it keeps happening, refresh the page first.",
 
     "toolJpg2pdf.heroDesc":"Combine images (JPG, PNG, WebP and more) into a PDF, with the page size, margins and orientation you choose.",
     "toolJpg2pdf.selectImages":"Select images",
@@ -1405,6 +1406,7 @@
     "toolPdf2jpg.convertToJpg":"JPG में बदलें",
     "toolPdf2jpg.statusRenderingPages":"PDF पेज रेंडर हो रहे हैं...",
     "toolPdf2jpg.errCouldNotRender":"इस PDF को रेंडर नहीं किया जा सका ({{msg}})। कोई अन्य फ़ाइल आज़माएं।",
+    "toolPdf2jpg.errLoadFailed":"कन्वर्टर लोड नहीं हो सका या यह PDF नहीं खुल सकी ({{msg}})। अपना इंटरनेट कनेक्शन जांचकर फिर कोशिश करें - बार-बार हो तो पहले पेज रिफ्रेश करें।",
 
     "toolJpg2pdf.heroDesc":"इमेज (JPG, PNG, WebP आदि) को PDF में मिलाएं, पेज साइज, मार्जिन और रुख अपनी पसंद से चुनें।",
     "toolJpg2pdf.selectImages":"छवियां चुनें",

@@ -474,6 +474,7 @@ TOOLS.crop = function(){
       const page = await pdoc.getPage(i);
       if(myToken !== loadToken) return;
       const vp = page.getViewport({scale:1});
+      try{ page.cleanup(); }catch(_){}
       const wrap = document.createElement("div");
       wrap.className = "crop-page";
       wrap.dataset.pageIndex = String(i-1);
@@ -533,6 +534,13 @@ TOOLS.crop = function(){
         const overlap = Math.max(0, Math.min(r.bottom, vRect.bottom) - Math.max(r.top, vRect.top));
         if(overlap > 0 && r.top < vRect.bottom + 900 && r.bottom > vRect.top - 900){
           renderPageIfNeeded(pdoc, m, myToken);
+        }
+        // Evict far-away page bitmaps: without this every scrolled page's
+        // 900px canvas stays resident (50 pages ≈ 230MB, 200 ≈ 920MB).
+        if(m.rendered && Math.abs(m.index - currentPageIndex) > 8){
+          m.canvasEl.width = 0; m.canvasEl.height = 0;
+          m.rendered = false;
+          m.wrapEl.classList.remove("crop-page-rendered");
         }
         if(overlap > bestOverlap){ bestOverlap = overlap; bestIdx = m.index; }
       });
@@ -1344,6 +1352,9 @@ TOOLS.pdf2jpg = function(){
           if(blob) items.push({name:`image-${items.length+1}-p${i}.png`, blob});
         }
       }
+      // Free decoded images per page; otherwise they accumulate in the
+      // worker across a long scanned document.
+      try{ page.cleanup(); }catch(_){}
     }
     if(!items.length){
       out.innerHTML = `<div class="status">${t("toolJpgFollow.noImages")}</div>`;
@@ -1363,7 +1374,7 @@ TOOLS.pdf2jpg = function(){
     await ensureJSZip();
     const zip = new JSZip();
     for(const item of items) zip.file(item.name, item.blob);
-    const zipBlob = await zip.generateAsync({type:"blob"});
+    const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
     const outName = suffixedName(file, "images", "zip");
     if(!operation.isCurrent()) return;
     const {url} = downloadBlob(zipBlob, outName);
@@ -1405,15 +1416,25 @@ TOOLS.pdf2jpg = function(){
   });
   document.getElementById("go").addEventListener("click", withToolOperation(document.getElementById("go"), async (_event, operation)=>{
     const out=document.getElementById("out"); out.innerHTML=statusEl(t("toolPdf2jpg.statusRenderingPages"));
-    await ensureJSZip();
-    const bytes=await file.arrayBuffer();
-    // pdf.js transfers (detaches) the buffer it is given, so keep a copy
-    // to reload the document from if a page render kills the worker.
-    const bytesCopy = bytes.slice(0);
-    let pdoc = operation.track(await loadPdfJsSafe({data:bytes}));
-    const outMode = document.getElementById("pdf2jpgMode").value;
-    const outFmt = document.getElementById("pdf2jpgFormat").value;
-    const outScale = parseInt(document.getElementById("pdf2jpgQuality").value, 10) || 2;
+    let pdoc, bytesCopy, outMode, outFmt, outScale;
+    try{
+      await Promise.all([ensureJSZip(), ensurePDFJS()]);
+      const bytes=await file.arrayBuffer();
+      // pdf.js transfers (detaches) the buffer it is given, so keep a copy
+      // to reload the document from if a page render kills the worker.
+      bytesCopy = bytes.slice(0);
+      pdoc = operation.track(await loadPdfJsSafe({data:bytes}));
+      outMode = document.getElementById("pdf2jpgMode").value;
+      outFmt = document.getElementById("pdf2jpgFormat").value;
+      outScale = parseInt(document.getElementById("pdf2jpgQuality").value, 10) || 2;
+    }catch(e){
+      // Library/worker load failures ("Failed to fetch") land here, not in
+      // the render loop below - report them honestly instead of letting
+      // them escape to the generic unhandled-rejection safety net.
+      console.error("PDF to JPG: could not load converter/open PDF", e);
+      out.innerHTML = `<div class="status" style="color:var(--rose)">${t("toolPdf2jpg.errLoadFailed", {msg: escapeAttr(e.message || String(e))})}</div>`;
+      return;
+    }
     if(outMode === "extract"){ await runExtractImages(pdoc, operation, out); return; }
     const zip = new JSZip();
     let firstBlob=null;
@@ -1488,7 +1509,7 @@ TOOLS.pdf2jpg = function(){
       if(!operation.isCurrent()) return;
       out.appendChild(resultBox({sizeText:fmtSize(firstBlob.size), sizeGood:true, previewNode:img, url, filename:outName}));
     } else {
-      const zipBlob = await zip.generateAsync({type:"blob"});
+      const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
       const outName = suffixedName(file, "pages", "zip");
       if(!operation.isCurrent()) return;
       const {url}=downloadBlob(zipBlob,outName);
@@ -1647,7 +1668,7 @@ TOOLS.jpg2pdf = function(){
     await ensureJSZip();
     const zip = new JSZip();
     for(const o of outputs) zip.file(o.name, o.bytes);
-    const zipBlob = await zip.generateAsync({type:"blob"});
+    const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
     const outName = suffixedName(files[0], "pdfs", "zip");
     if(!operation.isCurrent()) return;
     const {url}=downloadBlob(zipBlob, outName);

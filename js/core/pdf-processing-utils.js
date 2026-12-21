@@ -1292,23 +1292,45 @@ async function validateFileSelection(selected, options = {}) {
  * @param {ArrayBuffer|Uint8Array|object} source
  * @param {number} timeoutMs
  */
-async function loadPdfJsSafe(source, timeoutMs = 30000) {
+async function loadPdfJsSafe(source, timeoutMs = null) {
   const params = source && typeof source === "object" && "data" in source ? source : { data: source };
   const byteLength = params.data?.byteLength ?? params.data?.length ?? 0;
+  // Flat 30s regardless of size timed out opening large scanned files on
+  // slow devices; scale with bytes (30s + ~1s per 2MB, capped 120s).
+  if (timeoutMs == null) {
+    timeoutMs = Math.min(120000, 30000 + Math.round(byteLength / (2 * 1024 * 1024)) * 1000);
+  }
   if (byteLength > YOYO_RESOURCE_LIMITS.maxPdfBytes) {
     throw new ResourceValidationError(
       `This PDF exceeds the ${fmtSize(YOYO_RESOURCE_LIMITS.maxPdfBytes)} in-browser processing limit.`,
       "file-too-large"
     );
   }
-
+  if (typeof pdfjsLib === "undefined" && typeof ensurePDFJS === "function") {
+    await ensurePDFJS();
+  }
+  // pdf.js transfers (detaches) the buffer it is given, so keep a copy for
+  // one retry: a transient worker-script fetch failure ("Failed to fetch")
+  // otherwise fails the whole tool even though the PDF itself is fine.
+  const retryData = byteLength <= 80 * 1024 * 1024 && params.data && typeof params.data.slice === "function"
+    ? params.data.slice(0) : null;
+  try {
+    return await loadPdfJsOnce(params, timeoutMs);
+  } catch (error) {
+    const msg = String(error?.message || error);
+    const retryable = /failed to fetch|network|worker|sendWithPromise/i.test(msg);
+    if (!retryable || !retryData) throw error;
+    return loadPdfJsOnce({ ...params, data: retryData }, timeoutMs);
+  }
+}
+async function loadPdfJsOnce(params, timeoutMs) {
   const task = pdfjsLib.getDocument(params);
   let timeoutId;
   try {
     const doc = await Promise.race([
       task.promise,
       new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error("This PDF took too long to render.")), timeoutMs);
+        timeoutId = setTimeout(() => reject(new Error("This PDF took too long to open. It may be very large, or your connection/device is slow - please try again.")), timeoutMs);
       }),
     ]);
     if (!doc.numPages) {
@@ -1381,7 +1403,12 @@ function createOperationController(defaultButton, defaults = {}) {
       const token = ++generation;
       const button = options.button || defaultButton || null;
       const busyLabel = options.busyLabel ?? defaults.busyLabel;
-      const timeoutMs = options.timeoutMs ?? defaults.timeoutMs ?? 120000;
+      // No whole-operation timeout by default: a legitimate 50+ page
+      // conversion routinely needs more than the old flat 120s, which
+      // killed exactly those jobs mid-way ("This operation took too long
+      // and was stopped"). Per-page/per-step timeouts inside tools still
+      // guard against genuine hangs; callers may pass timeoutMs to opt in.
+      const timeoutMs = options.timeoutMs ?? defaults.timeoutMs ?? 0;
       const runAbortController = new AbortController();
       const operationCleanups = [];
       busy = true;
@@ -1500,7 +1527,15 @@ function withToolOperation(button, handler, options = {}) {
       options
     ).catch(error => {
       console.error("Tool operation failed:", error);
-      toast(error?.message || "This operation could not be completed.");
+      const msg = error?.message || "This operation could not be completed.";
+      toast(msg);
+      // Don't leave the in-progress spinner on screen forever: replace it
+      // with the error so the user knows the job stopped and why.
+      const out = document.getElementById("out");
+      const loader = out && out.querySelector("#pdfLoader");
+      if(loader && !loader.classList.contains("is-done")){
+        out.innerHTML = `<div class="status" style="color:var(--rose)">${escapeAttr(msg)}</div>`;
+      }
     });
   };
 }
@@ -1543,6 +1578,9 @@ async function autoQuickPreview(fs){
   let pdoc = null;
   try{
     if(f.type==="application/pdf" || f.name.toLowerCase().endsWith(".pdf")){
+      // Skip the decorative preview for large files: parsing a 58MB scan
+      // just for thumbnails competes with the tool's own load.
+      if(f.size > 20 * 1024 * 1024) return;
       const bytes = await f.arrayBuffer();
       if(previewToken !== __quickPreviewGeneration) return;
       pdoc = await loadPdfJsSafe({data:bytes.slice(0)});
@@ -1550,7 +1588,19 @@ async function autoQuickPreview(fs){
 
       const maxShow = Math.min(pdoc.numPages, 6);
       for(let i=1;i<=maxShow;i++){
-        const {canvas} = await pdfThumb(bytes.slice(0), i, 100);
+        // Render from the already-open document instead of re-parsing the
+        // whole file per thumbnail (pdfThumb(bytes.slice(0), ...) did).
+        let canvas = null;
+        try{
+          const page = await pdoc.getPage(i);
+          const vp1 = page.getViewport({scale:1});
+          const vp = page.getViewport({scale: Math.min(100/vp1.height, 480/vp1.width)});
+          canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(vp.width));
+          canvas.height = Math.max(1, Math.round(vp.height));
+          await page.render({canvasContext:canvas.getContext("2d"), viewport:vp}).promise;
+          try{ page.cleanup(); }catch(_){}
+        }catch(_){ canvas = null; }
         if(previewToken !== __quickPreviewGeneration) return;
         if(canvas) qp.appendChild(canvas);
       }

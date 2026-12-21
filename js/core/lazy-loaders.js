@@ -17,9 +17,9 @@
 function loadScriptOnce(src, integrity){
   window.__scriptLoadPromises = window.__scriptLoadPromises || {};
   if(window.__scriptLoadPromises[src]) return window.__scriptLoadPromises[src];
-  window.__scriptLoadPromises[src] = new Promise((resolve, reject)=>{
+  const attempt = (url) => new Promise((resolve, reject)=>{
     const s = document.createElement("script");
-    s.src = src;
+    s.src = url;
     // Same SRI reasoning as the route-selected eager CDN scripts above -
     // these dependencies are fetched later, at tool-use time, but trust the CDN
     // exactly as much.
@@ -27,6 +27,17 @@ function loadScriptOnce(src, integrity){
     s.onload = resolve;
     s.onerror = () => reject(new Error("Failed to load " + src));
     document.head.appendChild(s);
+  });
+  // One retry with a cache-busting query: a transient network/CDN failure
+  // (or a stale cached copy from before a deploy) must not fail the tool.
+  // The cached promise is dropped on failure - previously a single failed
+  // load was cached forever, so every later click in the same page session
+  // failed instantly with the same error and only a page refresh helped.
+  window.__scriptLoadPromises[src] = attempt(src).catch(() =>
+    attempt(src + (src.includes("?") ? "&" : "?") + "retry=1")
+  ).catch((error) => {
+    delete window.__scriptLoadPromises[src];
+    throw error;
   });
   return window.__scriptLoadPromises[src];
 }

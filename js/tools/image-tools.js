@@ -81,17 +81,25 @@ function imgBatchPlan(files, limit){
    caller's numbers verbatim. */
 function imgResizeDimensions(srcW, srcH, mode, opts){
   opts = opts || {};
+  let dims;
   if(mode === "percent"){
     const pct = Math.max(1, Math.min(400, Number(opts.percent) || 100));
-    return {w: Math.max(1, Math.round(srcW * pct / 100)), h: Math.max(1, Math.round(srcH * pct / 100))};
-  }
-  if(mode === "fit"){
+    dims = {w: Math.max(1, Math.round(srcW * pct / 100)), h: Math.max(1, Math.round(srcH * pct / 100))};
+  } else if(mode === "fit"){
     const maxW = Math.max(1, Number(opts.maxW) || srcW);
     const maxH = Math.max(1, Number(opts.maxH) || srcH);
     const scale = Math.min(1, maxW / srcW, maxH / srcH);
-    return {w: Math.max(1, Math.round(srcW * scale)), h: Math.max(1, Math.round(srcH * scale))};
+    dims = {w: Math.max(1, Math.round(srcW * scale)), h: Math.max(1, Math.round(srcH * scale))};
+  } else {
+    dims = {w: Math.max(1, Math.round(Number(opts.w) || srcW)), h: Math.max(1, Math.round(Number(opts.h) || srcH))};
   }
-  return {w: Math.max(1, Math.round(Number(opts.w) || srcW)), h: Math.max(1, Math.round(Number(opts.h) || srcH))};
+  // Cap output like input (64MP / 16384px): 400% of a large photo or an
+  // arbitrary exact size otherwise attempts a canvas that crashes the tab.
+  const capScale = Math.min(1, Math.sqrt(64000000 / (dims.w * dims.h)), 16384 / Math.max(dims.w, dims.h));
+  if(capScale < 1){
+    dims = {w: Math.max(1, Math.round(dims.w * capScale)), h: Math.max(1, Math.round(dims.h * capScale))};
+  }
+  return dims;
 }
 
 /* Pure: centre crop rectangle (natural pixels) for a target aspect
@@ -157,7 +165,7 @@ async function deliverImageResults({results, failures, suffix, extFor, doneMsg, 
     await ensureJSZip();
     const zip = new JSZip();
     for(const r of results) zip.file(suffixedName(r.file, suffix, extFor(r.file, r.blob)), r.blob);
-    blob = await zip.generateAsync({type: "blob"});
+    blob = await zip.generateAsync({type: "blob", streamFiles:true});
     outName = (results[0].file.name.replace(/\.[^.]+$/, "") || "images") + "-" + suffix + ".zip";
   }
   setStatus(T("workspace.statusPreparingDownload"));

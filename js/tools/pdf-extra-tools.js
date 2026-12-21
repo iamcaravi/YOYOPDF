@@ -564,7 +564,7 @@ TOOLS.extractimages = function(){
     if(downloadable.length > 1){
       const zip = new JSZip();
       for(const it of downloadable) zip.file(it.name, it.blob);
-      const zipBlob = await zip.generateAsync({type: "blob"});
+      const zipBlob = await zip.generateAsync({type: "blob", streamFiles:true});
       const zipName = suffixedName(file, "images", "zip");
       const {url} = downloadBlob(zipBlob, zipName);
       if(!operation.isCurrent()) return;

@@ -47,7 +47,7 @@ async function converterOutputsToDownload(outputs, firstFile){
     usedNames.add(name);
     zip.file(name, o.blob);
   });
-  const zipBlob = await zip.generateAsync({type:"blob"});
+  const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
   return {blob: zipBlob, outName: suffixedName(firstFile, "converted_files", "zip")};
 }
 

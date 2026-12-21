@@ -186,7 +186,13 @@ TOOLS.protect = function(){
       const canvas = document.createElement("canvas");
       const vp = verifyPage1.getViewport({scale: previewScale});
       canvas.width = vp.width; canvas.height = vp.height;
-      await verifyPage1.render({canvasContext:canvas.getContext("2d"), viewport:vp}).promise;
+      // Preview only - a hung render must not block the download.
+      try{
+        await Promise.race([
+          verifyPage1.render({canvasContext:canvas.getContext("2d"), viewport:vp}).promise,
+          new Promise((_, reject)=>setTimeout(()=>reject(new Error("preview timeout")), 15000))
+        ]);
+      }catch(_){}
       setStatus(t("workspace.done"), true);
       if(!operation.isCurrent()) return;
       out.appendChild(resultBox({sizeText:fmtSize(blob.size), sizeGood:true, previewNode:canvas, url, filename:outName}));
@@ -603,7 +609,7 @@ TOOLS.repair = function(){
             lines.push(`<div class="compress-batch-row"><span class="compress-batch-name" title="${escapeAttr(file.name)}">${escapeAttr(file.name)}</span><span class="compress-batch-sizes mono">${escapeAttr(t("toolRepair.errTooDamaged"))}</span></div>`);
           }
         }
-        const zipBlob = await zip.generateAsync({type:"blob"});
+        const zipBlob = await zip.generateAsync({type:"blob", streamFiles:true});
         const outName = "repaired_pdfs.zip";
         if(!operation.isCurrent()) return;
         const {url} = downloadBlob(zipBlob, outName);
