@@ -1,7 +1,7 @@
 /* Pre-paint theme init. Loaded as a plain synchronous <script src> (no
    defer/async - see index.html) rather than kept as an inline <script>
    block: production's Content-Security-Policy (_headers) sets
-   script-src 'self' https://cdnjs.cloudflare.com with no 'unsafe-inline'
+   script-src 'self' with no 'unsafe-inline'
    and no nonce/hash, which silently blocks inline <script> EXECUTION
    (a real production bug this was moved out of index.html to fix - it
    never showed up locally because local dev servers don't send that CSP

@@ -33,7 +33,7 @@ describe("production deployment security", () => {
     // inline' on script-src specifically defeats CSP's XSS protection
     // (an injected <script> tag would run identically to a legitimate
     // one), so removing it is a real hardening, not a cosmetic change.
-    expect(csp).toContain("script-src 'self' https://cdnjs.cloudflare.com");
+    expect(csp).toContain("script-src 'self'");
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
     expect(csp).toContain("worker-src 'self' blob:");
     expect(csp).toContain("object-src 'none'");

@@ -4,7 +4,7 @@
 <!-- Plain synchronous <script src> tags (no defer/async - order and
      timing must stay exactly as before), not inline <script> blocks:
      production's Content-Security-Policy (_headers) sets script-src
-     'self' https://cdnjs.cloudflare.com with no 'unsafe-inline' and no
+     'self' with no 'unsafe-inline' and no
      nonce/hash, which silently blocks inline <script> execution. That
      never showed up locally (local dev servers send no CSP header at
      all), but in production it meant data-theme was never set before
@@ -153,13 +153,11 @@
      homepage/PDF routes and omits them from image-only routes. The same
      pinned/SRI-protected URLs remain available through ensurePDFLib() and
      ensurePDFJS() for a shared-shell action that requests them later. -->
-<!-- integrity/crossorigin hashes below are SHA-384 of each pinned
-     version's actual file content (verified against cdnjs's own
-     published SRI metadata at api.cdnjs.com/libraries/<pkg>/<ver>) - a
-     compromised or MITM'd CDN response for any of these would now fail
-     to execute instead of running with full page privileges against the
-     user's actual files. Pinning a version without this still trusted
-     the CDN completely; this is the actual point of pinning one. -->
+<!-- Libraries are self-hosted under assets/vendor/ (exact pinned
+     versions, byte-identical to the cdnjs files they replaced - a
+     network that blocks or stalls cdnjs used to break every tool with
+     "Failed to fetch"). integrity hashes below are SHA-384 of each
+     vendored file's actual content, kept as a tamper check. -->
 <!-- defer (not async): these must still execute in this exact relative
      order before js/app.js's own scripts run (see the RUNTIME_SCRIPTS
      load-order comment below) - defer preserves that guarantee while
@@ -172,10 +170,10 @@
      own fetch - couldn't even begin until all four of these had
      downloaded and run, one after another. -->
 <!-- RUNTIME_LIBRARIES_START -->
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js" integrity="sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI" crossorigin="anonymous"></script>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" integrity="sha384-g4NTh/Iv5PPU4xPyhEWqPcwtNXOvdaDI8LLnyYfyNZOjKJeYQyjzQ9X5275eBjpt" crossorigin="anonymous"></script>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js" integrity="sha384-Z3REaz79l2IaAZqJsSABtTbhjgOUYyV3p90XNnAPCSHg3EMTz1fouunq9WZRtj3d" crossorigin="anonymous"></script>
+<script defer src="assets/vendor/pdf-lib/1.17.1/pdf-lib.min.js" integrity="sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI" crossorigin="anonymous"></script>
+<script defer src="assets/vendor/pdfjs/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
+<script defer src="assets/vendor/gsap/3.12.5/gsap.min.js" integrity="sha384-g4NTh/Iv5PPU4xPyhEWqPcwtNXOvdaDI8LLnyYfyNZOjKJeYQyjzQ9X5275eBjpt" crossorigin="anonymous"></script>
+<script defer src="assets/vendor/gsap/3.12.5/ScrollTrigger.min.js" integrity="sha384-Z3REaz79l2IaAZqJsSABtTbhjgOUYyV3p90XNnAPCSHg3EMTz1fouunq9WZRtj3d" crossorigin="anonymous"></script>
 <!-- RUNTIME_LIBRARIES_END -->
 <!-- ADSENSE_LOADER_START -->
 <!-- Google AdSense loader, generated from build/adsense-config.js for the homepage and every tool page
@@ -677,19 +675,19 @@
      to sit at the very top and very bottom of the original file, and
      must stay loaded last. -->
 <!-- RUNTIME_SCRIPTS_START -->
-<script defer src="js/core/i18n.js?v=149"></script>
-<script defer src="js/core/motion.js?v=149"></script>
-<script defer src="js/core/nav-menu.js?v=149"></script>
-<script defer src="js/core/hero-upload.js?v=149"></script>
-<script defer src="js/core/routing.js?v=149"></script>
-<script defer src="js/core/quick-actions.js?v=149"></script>
-<script defer src="js/core/panel.js?v=149"></script>
-<script defer src="js/core/ratings.js?v=149"></script>
-<script defer src="js/core/pdf-processing-utils.js?v=149"></script>
-<script defer src="js/core/pdf-canvas-widgets.js?v=149"></script>
-<script defer src="js/tools/misc-tools.js?v=149"></script>
-<script defer src="js/tools/pdf-page-tools-1.js?v=149"></script>
-<script defer src="js/app.js?v=149"></script>
+<script defer src="js/core/i18n.js?v=150"></script>
+<script defer src="js/core/motion.js?v=150"></script>
+<script defer src="js/core/nav-menu.js?v=150"></script>
+<script defer src="js/core/hero-upload.js?v=150"></script>
+<script defer src="js/core/routing.js?v=150"></script>
+<script defer src="js/core/quick-actions.js?v=150"></script>
+<script defer src="js/core/panel.js?v=150"></script>
+<script defer src="js/core/ratings.js?v=150"></script>
+<script defer src="js/core/pdf-processing-utils.js?v=150"></script>
+<script defer src="js/core/pdf-canvas-widgets.js?v=150"></script>
+<script defer src="js/tools/misc-tools.js?v=150"></script>
+<script defer src="js/tools/pdf-page-tools-1.js?v=150"></script>
+<script defer src="js/app.js?v=150"></script>
 <!-- RUNTIME_SCRIPTS_END -->
 </body>
 </html>

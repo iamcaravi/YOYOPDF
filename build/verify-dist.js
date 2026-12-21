@@ -214,15 +214,23 @@ for (const page of appPages) {
     if (!localScripts.includes(script)) fail(page + " is missing the pre-paint script " + script);
   }
   if (!localScripts.includes(LAZY_LOADER_SCRIPT)) fail(page + " is missing " + LAZY_LOADER_SCRIPT);
+  // Libraries are self-hosted under assets/vendor/ now, so they appear in
+  // localScripts; separate them from the versioned runtime scripts and
+  // hold each group to its generated profile. No external library script
+  // may remain (the AdSense loader is the only external script allowed).
+  const librarySrcs = runtime.libraries.map((library) => library.src);
   const runtimeManagedScripts = localScripts.filter(
-    (src) => !PREPAINT_SCRIPTS.includes(src) && src !== LAZY_LOADER_SCRIPT
+    (src) => !PREPAINT_SCRIPTS.includes(src) && src !== LAZY_LOADER_SCRIPT && !librarySrcs.includes(src)
   );
 
   if (JSON.stringify(runtimeManagedScripts) !== JSON.stringify(runtime.scripts)) {
     fail(page + " does not match its generated local runtime profile");
   }
-  if (JSON.stringify(externalScripts.map((tag) => tag.src)) !== JSON.stringify(runtime.libraries.map((library) => library.src))) {
-    fail(page + " does not match its generated external runtime profile");
+  if (JSON.stringify(localScripts.filter((src) => librarySrcs.includes(src))) !== JSON.stringify(librarySrcs)) {
+    fail(page + " does not match its generated library runtime profile");
+  }
+  if (externalScripts.length !== 0) {
+    fail(page + " must not load external library scripts (found: " + externalScripts.map((tag) => tag.src).join(", ") + ")");
   }
   // Phase 13: these 7 pinned hashes must be reachable from every page
   // somehow, but not necessarily inline in THIS page's own HTML any more -
@@ -236,7 +244,7 @@ for (const page of appPages) {
     }
   }
   for (const library of runtime.libraries) {
-    const tag = externalScripts.find((candidate) => candidate.src === library.src);
+    const tag = tags.find((candidate) => candidate.src === library.src);
     if (!tag || !tag.attributes.includes('integrity="' + library.integrity + '"')) {
       fail(page + " is missing the expected eager SRI attribute for " + library.src);
     }
@@ -290,7 +298,7 @@ for (const requiredPolicy of [
     }
     return map;
   };
-  const STRICT_SCRIPT_SRC = "script-src 'self' https://cdnjs.cloudflare.com";
+  const STRICT_SCRIPT_SRC = "script-src 'self'";
 
   if (blocks.length !== 1 || blocks[0].path !== "/*") {
     fail("_headers must contain exactly one rule, /* (found: " + blocks.map((block) => block.path).join(", ") + ")");
@@ -337,7 +345,7 @@ for (const requiredPolicy of [
           if (name === "script-src" || name === "base-uri") continue;
           if (strictMap2[name] !== edgeMap[name]) fail("Edge CSP directive '" + name + "' must equal _headers: " + edgeMap[name] + " vs " + strictMap2[name]);
         }
-        if (edgeMap["script-src"] !== "script-src 'nonce-NONCE' 'strict-dynamic' 'self' https://cdnjs.cloudflare.com") fail("Edge CSP script-src is not the audited nonce policy: " + edgeMap["script-src"]);
+        if (edgeMap["script-src"] !== "script-src 'nonce-NONCE' 'strict-dynamic' 'self'") fail("Edge CSP script-src is not the audited nonce policy: " + edgeMap["script-src"]);
         if (edgeMap["base-uri"] !== "base-uri 'none'") fail("Edge CSP must set base-uri 'none'");
         // script-src is what the nonce architecture is about; img-src https: and style-src 'unsafe-inline' are pre-existing and unchanged (compared above).
         if (/'unsafe-(inline|eval)'|(^|\s)\*(?=\s|$)|(^|\s)https?:(?=\s|$)/.test(edgeMap["script-src"])) fail("Edge CSP script-src must not use unsafe-inline/unsafe-eval, wildcards, or bare https:/http:");

@@ -1,22 +1,22 @@
 "use strict";
 
-const VERSION = "149";
+const VERSION = "150";
 
 const LIBRARIES = Object.freeze({
   pdfLib: Object.freeze({
-    src: "https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js",
+    src: "assets/vendor/pdf-lib/1.17.1/pdf-lib.min.js",
     integrity: "sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"
   }),
   pdfJs: Object.freeze({
-    src: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",
+    src: "assets/vendor/pdfjs/3.11.174/pdf.min.js",
     integrity: "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e"
   }),
   gsap: Object.freeze({
-    src: "https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js",
+    src: "assets/vendor/gsap/3.12.5/gsap.min.js",
     integrity: "sha384-g4NTh/Iv5PPU4xPyhEWqPcwtNXOvdaDI8LLnyYfyNZOjKJeYQyjzQ9X5275eBjpt"
   }),
   scrollTrigger: Object.freeze({
-    src: "https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js",
+    src: "assets/vendor/gsap/3.12.5/ScrollTrigger.min.js",
     integrity: "sha384-Z3REaz79l2IaAZqJsSABtTbhjgOUYyV3p90XNnAPCSHg3EMTz1fouunq9WZRtj3d"
   })
 });

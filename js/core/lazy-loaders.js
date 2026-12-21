@@ -20,15 +20,15 @@ function loadScriptOnce(src, integrity){
   const attempt = (url) => new Promise((resolve, reject)=>{
     const s = document.createElement("script");
     s.src = url;
-    // Same SRI reasoning as the route-selected eager CDN scripts above -
-    // these dependencies are fetched later, at tool-use time, but trust the CDN
-    // exactly as much.
+    // Same SRI reasoning as the route-selected eager library scripts -
+    // these dependencies are self-hosted under assets/vendor/ and fetched
+    // later, at tool-use time; the hash is a tamper check on the file.
     if(integrity){ s.integrity = integrity; s.crossOrigin = "anonymous"; }
     s.onload = resolve;
     s.onerror = () => reject(new Error("Failed to load " + src));
     document.head.appendChild(s);
   });
-  // One retry with a cache-busting query: a transient network/CDN failure
+  // One retry with a cache-busting query: a transient network failure
   // (or a stale cached copy from before a deploy) must not fail the tool.
   // The cached promise is dropped on failure - previously a single failed
   // load was cached forever, so every later click in the same page session
@@ -41,15 +41,15 @@ function loadScriptOnce(src, integrity){
   });
   return window.__scriptLoadPromises[src];
 }
-function ensurePDFLib(){ return typeof PDFLib!=="undefined" ? Promise.resolve() : loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js", "sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"); }
+function ensurePDFLib(){ return typeof PDFLib!=="undefined" ? Promise.resolve() : loadScriptOnce("assets/vendor/pdf-lib/1.17.1/pdf-lib.min.js", "sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"); }
 function ensurePDFJS(){
   if(typeof pdfjsLib!=="undefined") return Promise.resolve();
-  return loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js", "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e").then(()=>{
+  return loadScriptOnce("assets/vendor/pdfjs/3.11.174/pdf.min.js", "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e").then(()=>{
     if(window.YOYO_VENDOR_ASSETS) pdfjsLib.GlobalWorkerOptions.workerSrc = window.YOYO_VENDOR_ASSETS.pdfjsWorker;
   });
 }
-function ensureJSZip(){ return typeof JSZip!=="undefined" ? Promise.resolve() : loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js", "sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"); }
-function ensureMammoth(){ return typeof mammoth!=="undefined" ? Promise.resolve() : loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js", "sha384-nFoSjZIoH3CCp8W639jJyQkuPHinJ2NHe7on1xvlUA7SuGfJAfvMldrsoAVm6ECz"); }
+function ensureJSZip(){ return typeof JSZip!=="undefined" ? Promise.resolve() : loadScriptOnce("assets/vendor/jszip/3.10.1/jszip.min.js", "sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"); }
+function ensureMammoth(){ return typeof mammoth!=="undefined" ? Promise.resolve() : loadScriptOnce("assets/vendor/mammoth/1.6.0/mammoth.browser.min.js", "sha384-nFoSjZIoH3CCp8W639jJyQkuPHinJ2NHe7on1xvlUA7SuGfJAfvMldrsoAVm6ECz"); }
 /* Word to PDF Hindi/Devanagari fix: pdf-lib's StandardFonts (Helvetica etc)
    only support WinAnsi encoding, which cannot represent Devanagari at all -
    these two are only loaded when word2pdf actually embeds a custom Unicode
@@ -62,4 +62,4 @@ function ensureMammoth(){ return typeof mammoth!=="undefined" ? Promise.resolve(
    script-src 'self' but deliberately does not permit jsDelivr. */
 function ensureRegeneratorRuntime(){ return typeof regeneratorRuntime!=="undefined" ? Promise.resolve() : loadScriptOnce("assets/vendor/regenerator-runtime/0.14.1/runtime.js", "sha384-OUN/6TBQWJ0V9kHVpZgUpqrgWENHMWqIBFHq8UEwg41L3EKbh39nX+5wiDPH29A5"); }
 function ensureFontkit(){ return typeof fontkit!=="undefined" ? Promise.resolve() : ensureRegeneratorRuntime().then(()=>loadScriptOnce("assets/vendor/pdf-lib-fontkit/1.1.1/fontkit.umd.min.js", "sha384-2p6U+1mmqF10USehFeRiyG2ESG9FwIqN+jxULn5w9jjQIihSn9Pt13dVCn/Hawjn")); }
-function ensureXLSX(){ return typeof XLSX!=="undefined" ? Promise.resolve() : loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js", "sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw"); }
+function ensureXLSX(){ return typeof XLSX!=="undefined" ? Promise.resolve() : loadScriptOnce("assets/vendor/xlsx/0.18.5/xlsx.full.min.js", "sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw"); }

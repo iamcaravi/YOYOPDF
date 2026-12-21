@@ -1,5 +1,5 @@
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' data: blob: https://cdnjs.cloudflare.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   X-Content-Type-Options: nosniff
@@ -20,7 +20,7 @@
 # page, ads.txt, assets or the API) are handled by the Edge Function
 # netlify/edge-functions/csp-nonce.js. For those GET requests it adds a fresh nonce to
 # every <script> and sets a replacement Content-Security-Policy:
-#   script-src 'nonce-<random>' 'strict-dynamic' 'self' https://cdnjs.cloudflare.com
+#   script-src 'nonce-<random>' 'strict-dynamic' 'self'
 #   object-src 'none'; base-uri 'none'; every other directive identical to the one above.
 # It also re-sets the security headers above, because Netlify does not apply _headers to
 # edge-function output. It only transforms HTML/headers: it never sees a request body or

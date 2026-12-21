@@ -196,7 +196,7 @@ describe("SRI rule stays enforced (H)", () => {
 // --------------------------------------------------------------------- CSP
 describe("CSP: the strict static policy is unchanged; the loader is never allowed statically", () => {
   const STRICT_CSP =
-    "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' data: blob: https://cdnjs.cloudflare.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests";
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests";
   const headersText = read("_headers");
   const rules = headersText.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#") && !/^\s/.test(line));
   const values = Object.fromEntries(headersText.split("\n").filter((line) => /^\s+[A-Za-z-]+:/.test(line)).map((line) => { const at = line.indexOf(":"); return [line.slice(0, at).trim(), line.slice(at + 1).trim()]; }));

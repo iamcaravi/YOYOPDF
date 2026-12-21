@@ -133,11 +133,11 @@ const ELIGIBLE_PATHS = new Set(config.path);
 export function buildCsp(nonce) {
   return [
     "default-src 'self'",
-    "script-src 'nonce-" + nonce + "' 'strict-dynamic' 'self' https://cdnjs.cloudflare.com",
+    "script-src 'nonce-" + nonce + "' 'strict-dynamic' 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' data: blob: https://cdnjs.cloudflare.com",
+    "connect-src 'self' data: blob:",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'none'",

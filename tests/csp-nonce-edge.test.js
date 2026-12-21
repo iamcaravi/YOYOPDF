@@ -130,7 +130,7 @@ describe("CSP header", () => {
     const r = await response();
     const nonce = nonceOf(r);
     const map = directives(r.headers.get("content-security-policy"));
-    expect(map["script-src"]).toBe("script-src 'nonce-" + nonce + "' 'strict-dynamic' 'self' https://cdnjs.cloudflare.com");
+    expect(map["script-src"]).toBe("script-src 'nonce-" + nonce + "' 'strict-dynamic' 'self'");
     expect(map["object-src"]).toBe("object-src 'none'");
     expect(map["base-uri"]).toBe("base-uri 'none'");
   });
@@ -156,7 +156,7 @@ describe("CSP header", () => {
     expect(csp).not.toMatch(/googlesyndication|doubleclick|adtrafficquality|googleads|google\.com/i);
     expect(csp).not.toMatch(/frame-src|child-src/);
     const map = directives(csp);
-    expect(map["connect-src"]).toBe("connect-src 'self' data: blob: https://cdnjs.cloudflare.com");
+    expect(map["connect-src"]).toBe("connect-src 'self' data: blob:");
     expect(map["frame-ancestors"]).toBe("frame-ancestors 'none'");
     expect(map["worker-src"]).toBe("worker-src 'self' blob:");
     expect(map["form-action"]).toBe("form-action 'self'");
