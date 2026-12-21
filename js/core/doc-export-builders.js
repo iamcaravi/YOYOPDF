@@ -1253,11 +1253,37 @@ function mapFontFamily(fallbackName){
   return "Calibri";
 }
 function pdfImageToPngBase64(img){
+  // Cap the canvas at ~12MP: a native-resolution scanned page image
+  // (300-600dpi) otherwise allocates 35-140MB RGBA plus a duplicate
+  // ImageData plus a base64 PNG string, per page, in every converter.
+  const capScale = Math.min(1, Math.sqrt(12000000 / (img.width * img.height)), 8192 / Math.max(img.width, img.height));
+  const outW = Math.max(1, Math.round(img.width * capScale));
+  const outH = Math.max(1, Math.round(img.height * capScale));
   const canvas = document.createElement("canvas");
-  canvas.width = img.width; canvas.height = img.height;
+  canvas.width = outW; canvas.height = outH;
   const ctx = canvas.getContext("2d");
   if(img.bitmap){
-    ctx.drawImage(img.bitmap, 0, 0, img.width, img.height);
+    ctx.drawImage(img.bitmap, 0, 0, outW, outH);
+  } else if(capScale < 1){
+    // Decode at native size into a scratch canvas, then downscale.
+    const scratch = document.createElement("canvas");
+    scratch.width = img.width; scratch.height = img.height;
+    const sctx = scratch.getContext("2d");
+    const imgData = sctx.createImageData(img.width, img.height);
+    const src = img.data;
+    if(img.kind === 3){ imgData.data.set(src); }
+    else if(img.kind === 2){
+      for(let p=0, s=0; p<imgData.data.length; p+=4, s+=3){
+        imgData.data[p]=src[s]; imgData.data[p+1]=src[s+1]; imgData.data[p+2]=src[s+2]; imgData.data[p+3]=255;
+      }
+    } else {
+      for(let p=0, s=0; p<imgData.data.length; p+=4, s++){
+        const v = src[s]||0; imgData.data[p]=v; imgData.data[p+1]=v; imgData.data[p+2]=v; imgData.data[p+3]=255;
+      }
+    }
+    sctx.putImageData(imgData, 0, 0);
+    ctx.drawImage(scratch, 0, 0, outW, outH);
+    scratch.width = 0; scratch.height = 0;
   } else {
     const imgData = ctx.createImageData(img.width, img.height);
     const src = img.data;

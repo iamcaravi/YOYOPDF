@@ -940,9 +940,12 @@ TOOLS.word2pdf = function(){
          ish and well-behaved, unlike mammoth.extractRawText() (see the timeout this replaced in an
          earlier version of this function) - but kept under the same kind of timeout regardless,
          since a pathological/huge document is still a real possibility. */
+      // Timeout scaled by file size: a flat 15s killed legitimate
+      // 50+ page DOCX files.
+      const parseTimeoutMs = Math.min(180000, 15000 + Math.round(arrayBuffer.byteLength / (1024*1024)) * 5000);
       structured = await Promise.race([
         readDocxStructured(arrayBuffer),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(t("toolWord2pdf.errTookTooLong"))), 15000))
+        new Promise((_, reject) => setTimeout(() => reject(new Error(t("toolWord2pdf.errTookTooLong"))), parseTimeoutMs))
       ]);
     } catch(e) {
       out.innerHTML = `<div class="status" style="color:var(--rose)">${t("toolWord2pdf.errCouldNotRead", {msg: escapeAttr(e.message)})}</div>`;
