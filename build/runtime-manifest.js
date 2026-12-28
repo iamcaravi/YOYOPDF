@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "151";
+const VERSION = "152";
 
 const LIBRARIES = Object.freeze({
   pdfLib: Object.freeze({

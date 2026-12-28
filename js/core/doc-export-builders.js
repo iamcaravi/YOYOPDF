@@ -1415,6 +1415,40 @@ function runFontsXml(text, fontFamily){
   if(fam) return `<w:rFonts w:ascii="${fam}" w:hAnsi="${fam}"/>`;
   return "";
 }
+/* Hindi (Devanagari) text in PDF to Word output is emitted in Kruti Dev
+   010 - the legacy Hindi font used across UP offices/courts - which means
+   the text itself is re-encoded from Unicode Devanagari into Kruti Dev's
+   legacy byte encoding (unicodeToKrutidev, js/core/krutidev-to-unicode.js)
+   and the run font named "Kruti Dev 010". Only the Hindi segments of a
+   run are converted/re-fonted; English text and digits keep their exact
+   current font and encoding, and every other run property (size, bold,
+   italic, color, underline) is carried over unchanged, so document
+   formatting does not move. The typeof guard keeps builders that load
+   without krutidev-to-unicode.js (the "extra" tool bundle) on the old
+   Unicode + Nirmala UI behaviour instead of crashing. */
+const KRUTI_DEV_FONT = "Kruti Dev 010";
+function krutiConversionAvailable(){
+  return typeof unicodeToKrutidev === "function" && typeof splitHindiRuns === "function";
+}
+/* Renders text as one or more <w:r> runs, splitting Hindi segments out
+   for Kruti Dev conversion. rPrFor(isHindi, segmentText) returns the
+   inner rPr XML for that segment (fonts + the run's own formatting). */
+function textRunsXml(text, rPrFor){
+  const fixed = String(text == null ? "" : text);
+  if(!krutiConversionAvailable() || !DEVANAGARI_RE.test(fixed)){
+    const inner = rPrFor(false, fixed);
+    return `<w:r>${inner ? `<w:rPr>${inner}</w:rPr>` : ""}<w:t xml:space="preserve">${escapeXml(fixed)}</w:t></w:r>`;
+  }
+  return splitHindiRuns(fixed).map(seg=>{
+    if(!seg.text) return "";
+    const inner = rPrFor(seg.hindi, seg.text);
+    const outText = seg.hindi ? unicodeToKrutidev(seg.text) : seg.text;
+    return `<w:r>${inner ? `<w:rPr>${inner}</w:rPr>` : ""}<w:t xml:space="preserve">${escapeXml(outText)}</w:t></w:r>`;
+  }).join("");
+}
+function krutiRunFontsXml(){
+  return `<w:rFonts w:ascii="${KRUTI_DEV_FONT}" w:hAnsi="${KRUTI_DEV_FONT}" w:cs="${KRUTI_DEV_FONT}"/>`;
+}
 /* Shared run renderer used both by top-level paragraphs and by table
    cells that contain multiple original PDF lines (see gridTableBlockXml)
    - a run with isBreak:true is a detected intentional hard line break
@@ -1424,23 +1458,23 @@ function runsToXml(runs){
   return runs.map(r=>{
     if(r.isBreak) return `<w:r><w:br/></w:r>`;
     if(!r.text) return "";
-    const fixed = fixDevanagari(r.text);
-    const rPr = [runFontsXml(fixed, r.fontFamily)];
     // CT_RPr child order is schema-fixed (rFonts, b, i, ..., color, ...,
     // sz, szCs, highlight, u, ...); Word 2010 rejects out-of-order rPr
     // children, so underline must be emitted AFTER color and size.
-    if(r.bold) rPr.push("<w:b/>");
-    if(r.italic) rPr.push("<w:i/>");
+    const fmtParts = [];
+    if(r.bold) fmtParts.push("<w:b/>");
+    if(r.italic) fmtParts.push("<w:i/>");
     // Skip near-black (nothing gained, it's the default) and near-white
     // (would render as invisible text on the page's white background,
     // since a matching dark cell shading isn't guaranteed to line up).
     if(r.color && !(r.color[0]<20 && r.color[1]<20 && r.color[2]<20) && !(r.color[0]>235 && r.color[1]>235 && r.color[2]>235)){
-      rPr.push(`<w:color w:val="${rgbToHex(r.color)}"/>`);
+      fmtParts.push(`<w:color w:val="${rgbToHex(r.color)}"/>`);
     }
-    if(r.size && isFinite(r.size)) rPr.push(`<w:sz w:val="${Math.max(2, Math.min(32767, Math.round(r.size*2)))}"/>`); // DOCX sizes are half-points
-    if(r.underline) rPr.push(`<w:u w:val="single"/>`);
-    const rPrXml = rPr.join("") ? `<w:rPr>${rPr.join("")}</w:rPr>` : "";
-    return `<w:r>${rPrXml}<w:t xml:space="preserve">${escapeXml(fixed)}</w:t></w:r>`;
+    if(r.size && isFinite(r.size)) fmtParts.push(`<w:sz w:val="${Math.max(2, Math.min(32767, Math.round(r.size*2)))}"/>`); // DOCX sizes are half-points
+    if(r.underline) fmtParts.push(`<w:u w:val="single"/>`);
+    const fmtXml = fmtParts.join("");
+    return textRunsXml(fixDevanagari(r.text), (isHindi, segText)=>
+      (isHindi ? krutiRunFontsXml() : runFontsXml(segText, r.fontFamily)) + fmtXml);
   }).join("");
 }
 /* Tags lone, short, fully-bold, large paragraphs as real Word headings
@@ -1507,10 +1541,9 @@ function tableBlockXml(block){
   const rowsXml = block.rows.map(row=>{
     const cellsXml = row.map(cell=>{
       const cellText = cell.text || "";
-      const t = escapeXml(cellText);
       const spanXml = cell.span > 1 ? `<w:gridSpan w:val="${Math.round(cell.span)}"/>` : "";
       // CT_TcPr order: tcW, gridSpan, hMerge, vMerge, tcBorders, shd, noWrap, tcMar, ..., vAlign.
-      return `<w:tc><w:tcPr>${spanXml}<w:tcBorders>${border}</w:tcBorders>${shd}<w:tcMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${runFontsXml(cellText, null)}<w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:p></w:tc>`;
+      return `<w:tc><w:tcPr>${spanXml}<w:tcBorders>${border}</w:tcBorders>${shd}<w:tcMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p>${textRunsXml(cellText, (isHindi, segText)=>(isHindi ? krutiRunFontsXml() : runFontsXml(segText, null)) + `<w:sz w:val="18"/>`)}</w:p></w:tc>`;
     }).join("");
     return `<w:tr>${cellsXml}</w:tr>`;
   }).join("");
@@ -1588,7 +1621,7 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
       const spanXml = cell.colSpan > 1 ? `<w:gridSpan w:val="${Math.round(cell.colSpan)}"/>` : "";
       if(cell.r0 === r){
         const vMergeXml = cell.rowSpan > 1 ? `<w:vMerge w:val="restart"/>` : "";
-        const t = escapeXml(cell.text || "");
+
         const jcXml = ["center","right","both","distribute"].includes(cell.align) ? `<w:jc w:val="${cell.align}"/>` : "";
         const vAlignXml = ["center","bottom"].includes(cell.vAlign) ? `<w:vAlign w:val="${cell.vAlign}"/>` : "";
         const padLeftTwips = Math.max(0, Math.min(31680, Math.round((cell.padLeftPt!=null && isFinite(cell.padLeftPt) ? cell.padLeftPt : 4) * 20)));
@@ -1598,7 +1631,7 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
         // the flattened plain-text fallback (only used by borderless/
         // gap-detected cells, which are always single-line by
         // construction so there's no line structure to preserve there).
-        const cellContentXml = (cell.runs && cell.runs.length) ? runsToXml(cell.runs) : `<w:r><w:rPr>${runFontsXml(cell.text||"", null)}<w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`;
+        const cellContentXml = (cell.runs && cell.runs.length) ? runsToXml(cell.runs) : textRunsXml(cell.text || "", (isHindi, segText)=>(isHindi ? krutiRunFontsXml() : runFontsXml(segText, null)) + `<w:sz w:val="18"/>`);
         // A cell with matched images (embedImagesIntoTableCells) renders
         // them as their own inline paragraph(s) after the text paragraph,
         // capped to the cell's own width in EMU so a real-size photo
@@ -2593,7 +2626,7 @@ async function applyCellFormattingToXlsx(wbArray, pages){
     gridRanges: p.gridRanges||[], cellStyles: p.cellStyles||[],
     rowHeights: p.rowHeights||{}, cellEdges: p.cellEdges||[], pageGeometry: p.pageGeometry||null
   }));
-  if(!pages.some(p=>p.gridRanges.length || p.cellStyles.length || Object.keys(p.rowHeights).length || p.pageGeometry)) return wbArray;
+  const hasFormatting = pages.some(p=>p.gridRanges.length || p.cellStyles.length || Object.keys(p.rowHeights).length || p.pageGeometry);
   const zip = await JSZip.loadAsync(wbArray);
   // Defense in depth: SheetJS writes string cells verbatim, so any
   // illegal XML character that reached the package (extracted PDF text
@@ -2602,6 +2635,64 @@ async function applyCellFormattingToXlsx(wbArray, pages){
   for(const part of ["xl/sharedStrings.xml", "xl/styles.xml"]){
     const entry = zip.file(part);
     if(entry) zip.file(part, stripIllegalXmlChars(await entry.async("string")));
+  }
+  // Hindi cell text comes out in Kruti Dev 010 (same rule as PDF to
+  // Word): each shared string containing Devanagari is rewritten as
+  // rich-text runs - Hindi segments re-encoded to Kruti Dev legacy
+  // encoding with an <rFont> of "Kruti Dev 010", English/digit segments
+  // left exactly as they were. Run properties specify ONLY the font
+  // name, so size/bold/italic/color keep coming from the cell's own
+  // style and formatting does not change. Excel cannot embed fonts, so
+  // the Hindi displays correctly where Kruti Dev 010 is installed (the
+  // normal case for its office/court users).
+  let hindiConverted = false;
+  if(krutiConversionAvailable()){
+    const unescapeXml = (t)=> t.replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,"&");
+    const hindiRichRuns = (text)=> splitHindiRuns(text).map(seg=>{
+      if(!seg.text) return "";
+      if(seg.hindi) return `<r><rPr><rFont val="${KRUTI_DEV_FONT}"/></rPr><t xml:space="preserve">${escapeXml(unicodeToKrutidev(seg.text))}</t></r>`;
+      return `<r><t xml:space="preserve">${escapeXml(seg.text)}</t></r>`;
+    }).join("");
+    // SheetJS Community writes string cells inline as t="str" <v>text</v>
+    // (no sharedStrings part); rich text needs t="inlineStr" <is>runs</is>.
+    // Other attrs on the cell (s=".." style index) are preserved as-is.
+    for(const sheetPath of Object.keys(zip.files).filter(n=>/^xl\/worksheets\/sheet\d+\.xml$/.test(n))){
+      const sheetXmlIn = await zip.file(sheetPath).async("string");
+      if(!DEVANAGARI_RE.test(sheetXmlIn)) continue;
+      const rewritten = sheetXmlIn.replace(/<c\b([^>]*)><v>([\s\S]*?)<\/v><\/c>/g, (whole, attrs, vText)=>{
+        if(!/\bt="str"/.test(attrs)) return whole;
+        const text = unescapeXml(vText);
+        if(!DEVANAGARI_RE.test(text)) return whole;
+        hindiConverted = true;
+        const newAttrs = attrs.replace(/\bt="str"/, 't="inlineStr"');
+        return `<c${newAttrs}><is>${hindiRichRuns(text)}</is></c>`;
+      });
+      if(rewritten !== sheetXmlIn) zip.file(sheetPath, rewritten);
+    }
+    // Workbooks from other writers may carry a sharedStrings part instead.
+    const ssEntry = zip.file("xl/sharedStrings.xml");
+    if(ssEntry){
+      const ssXml = await ssEntry.async("string");
+      if(DEVANAGARI_RE.test(ssXml)){
+        const rewritten = ssXml.replace(/<si>([\s\S]*?)<\/si>/g, (whole, inner)=>{
+          if(/<r[ >]/.test(inner)) return whole; // already rich text - leave it
+          const tMatch = /^<t(?:\s[^>]*)?>([\s\S]*?)<\/t>$/.exec(inner.trim());
+          if(!tMatch) return whole;
+          const text = unescapeXml(tMatch[1]);
+          if(!DEVANAGARI_RE.test(text)) return whole;
+          hindiConverted = true;
+          return `<si>${hindiRichRuns(text)}</si>`;
+        });
+        if(rewritten !== ssXml) zip.file("xl/sharedStrings.xml", rewritten);
+      }
+    }
+  }
+  if(!hasFormatting){
+    // Nothing else to patch; return the package untouched unless the
+    // Kruti Dev rewrite above actually changed sharedStrings.
+    return hindiConverted
+      ? zip.generateAsync({type:"uint8array", compression:"DEFLATE", compressionOptions:{level:6}})
+      : wbArray;
   }
   let stylesXml = await zip.file("xl/styles.xml").async("string");
 
@@ -3029,7 +3120,7 @@ async function buildBasicDocx(paragraphs){
   const bodyParas = (paragraphs || []).map(p=>{
     const text = p == null ? "" : String(p);
     if(!text.trim()) return `<w:p/>`;
-    return `<w:p><w:r><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
+    return `<w:p>${textRunsXml(text, (isHindi)=> isHindi ? krutiRunFontsXml() : "")}</w:p>`;
   }).join("");
   zip.folder("word").file("document.xml",
 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -3355,7 +3446,7 @@ ${footerRuns ? '<Override PartName="/word/footer1.xml" ContentType="application/
     if(b.type === "columns"){ return columnsBlockXml(b); }
     if(b.type === "separator"){ return separatorBlockXml(); }
     if(!b.text || !b.text.trim()) return `<w:p/>`;
-    return `<w:p><w:r><w:t xml:space="preserve">${escapeXml(fixDevanagari(b.text))}</w:t></w:r></w:p>`;
+    return `<w:p>${textRunsXml(fixDevanagari(b.text), (isHindi)=> isHindi ? krutiRunFontsXml() : "")}</w:p>`;
   }
   const bodyParts = blocks.map(renderBlock).join("");
 

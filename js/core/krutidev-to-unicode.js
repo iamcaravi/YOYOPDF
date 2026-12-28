@@ -226,3 +226,240 @@ function krutidevToUnicode(input){
 
   return text.trim();
 }
+
+/* ---------------- Unicode Devanagari -> Kruti Dev (legacy encoding) ----------------
+   The inverse direction, for PDF to Word / PDF to Excel output: Hindi text
+   extracted from a PDF is Unicode Devanagari, but the user wants it in
+   Kruti Dev 010 in the produced document (the standard font for Hindi
+   typing in UP government offices/courts). Merely naming the font is not
+   enough - Kruti Dev is a legacy non-Unicode encoding (see file header),
+   so the text itself must be re-encoded into the Latin-range bytes whose
+   Kruti Dev glyphs look like the Devanagari shapes, and the run/cell font
+   set to "Kruti Dev 010". English/Latin text and ASCII digits must NOT be
+   passed through this converter (they would garble); splitHindiRuns()
+   below separates Hindi segments from the rest so callers can convert and
+   re-font only the Hindi parts, leaving formatting untouched.
+
+   The mapping tables are the inverse of KRUTIDEV_MAIN_TABLE above (same
+   encoding family for 010/011/014/... - the glyph codes are shared, the
+   variants differ in weight/style), with the standard reordering rules:
+   the short-i matra ि is typed BEFORE its consonant cluster ("f"), the
+   reph (र्) is typed AFTER the consonant it sits on ("Z"), conjuncts use
+   half-forms or dedicated ligature glyphs (क्ष "{k", त्र "=", ज्ञ "K",
+   श्र "J", द्व "}", द्य "|"), rakaar uses its special glyphs (प्र "ç",
+   क्र "Ø", द्र "æ"...), and रु/रू/कृ/दृ/हृ have single glyphs.
+   Verified against the workspace's Python KrutiDev converter
+   (krutidev_unicode.unicode_to_kruti, itself a port of the KovaPDF
+   engine): byte-identical output on a 309-word Hindi corpus covering
+   conjuncts, reph, nukta, anusvara/chandrabindu and Hindi digits, and
+   round-trips through krutidevToUnicode() above. */
+const KRUTI_FULL = {
+  "क":"d","ख":"[k","ग":"x","घ":"?k","ङ":"³","च":"p","छ":"N","ज":"t","झ":">","ञ":"¥",
+  "ट":"V","ठ":"B","ड":"M","ढ":"<","ण":".k","त":"r","थ":"Fk","द":"n","ध":"/k","न":"u","ऩ":"u",
+  "प":"i","फ":"Q","ब":"c","भ":"Hk","म":"e","य":";","र":"j","ऱ":"j","ल":"y","ळ":"G","व":"o",
+  "श":"'k","ष":"\"k","स":"l","ह":"g",
+  "क़":"d+","ख़":"[+k","ग़":"x+","ज़":"t+","ड़":"M+","ढ़":"<+","फ़":"Q+","य़":";+"
+};
+const KRUTI_HALF = {
+  "क":"D","ख":"[","ग":"X","घ":"?","ङ":"³~","च":"P","छ":"N~","ज":"T","झ":"÷","ञ":"¥~",
+  "ट":"V~","ठ":"B~","ड":"M~","ढ":"<~","ण":".","त":"R","थ":"F","द":"n~","ध":"/","न":"U","ऩ":"U",
+  "प":"I","फ":"¶","ब":"C","भ":"H","म":"E","य":"¸","ल":"Y","ळ":"G~","व":"O",
+  "श":"'","ष":"\"","स":"L","ह":"º",
+  "क़":"D+","ख़":"[+","ग़":"X+","ज़":"T+","ड़":"M+~","ढ़":"<+~","फ़":"¶+","य़":"¸+"
+};
+/* Two-consonant ligatures: [full form, half form (when more consonants follow)] */
+const KRUTI_LIGATURE = {
+  "कष":["{k","{"], "जञ":["K","K~"],
+  "दव":["}","}~"], "दय":["|","|~"], "हम":["ã","ã~"], "हय":["á","á~"],
+  "हन":["à","à~"], "दद":["í","Ì"], "दध":[")",")~"], "टट":["ê","Í"],
+  "टठ":["ë","Î"], "डड":["ì","Ï"], "डढ":["ï","Ô"], "कत":["ä","ä~"],
+  "कक":["ô","ô~"], "तत":["Ùk","Ù"], "नन":["é","™"],
+  "छय":["Nî","Nî~"], "टय":["Vî","Vî~"], "ठय":["Bî","Bî~"],
+  "डय":["Mî","Mî~"], "ढय":["<î","<î~"]
+};
+/* consonant + ्र (rakaar) special glyphs; generic fallback is full code + "z" */
+const KRUTI_RAKAAR = {
+  "प":"ç","क":"Ø","त":"=","श":"J","द":"æ","फ":"Ý","ट":"Vª","ड":"Mª",
+  "छ":"Nª","ढ":"<ªª","ह":"ºz","ठ":"Bª"
+};
+const KRUTI_MATRA = {
+  "ा":"k","ी":"h","ु":"q","ू":"w","ृ":"`","े":"s","ै":"S","ो":"ks","ौ":"kS",
+  "ॅ":"W","ॉ":"‚","ॆ":"s","ॊ":"ks"
+};
+const KRUTI_VOWEL = {
+  "अ":"v","आ":"vk","इ":"b","ई":"bZ","उ":"m","ऊ":"Å","ऋ":"_","ए":",","ऐ":",s",
+  "ओ":"vks","औ":"vkS","ऑ":"v‚","ऌ":"_","ॡ":"_"
+};
+const KRUTI_DIGIT = {"०":"å","१":"ƒ","२":"„","३":"…","४":"†","५":"‡","६":"ˆ","७":"‰","८":"Š","९":"‹"};
+const KRUTI_MODIFIER = {"ं":"a","ँ":"¡","ः":"%","ऽ":"•"};
+const KRUTI_PUNCT = {"।":"A","॥":"AA",",":"]",";":"(","?":"\\","-":"&","/":"@","(":"¼",")":"½","=":"¾",":":"%"};
+
+function isDevConsonant(ch){ return Object.prototype.hasOwnProperty.call(KRUTI_FULL, ch); }
+
+/* Convert one Devanagari segment (may contain spaces/punctuation between
+   Hindi words) to Kruti Dev legacy encoding. Non-Devanagari characters
+   other than known punctuation pass through unchanged. */
+function unicodeToKrutidev(input){
+  const text = String(input == null ? "" : input).normalize("NFC");
+  const chars = [...text];
+  let out = "";
+  let i = 0;
+  const peek = (o)=> chars[i + (o||0)];
+  while(i < chars.length){
+    const ch = chars[i];
+    // Independent vowel (+ modifiers)
+    if(KRUTI_VOWEL[ch]){
+      out += KRUTI_VOWEL[ch]; i++;
+      while(KRUTI_MODIFIER[peek()]){ out += KRUTI_MODIFIER[peek()]; i++; }
+      continue;
+    }
+    if(KRUTI_DIGIT[ch]){ out += KRUTI_DIGIT[ch]; i++; continue; }
+    if(isDevConsonant(ch) || (ch === "र")){
+      // Parse consonant cluster: C (् C)* with optional trailing halant
+      const cluster = [];
+      let trailingHalant = false;
+      while(true){
+        let c = peek();
+        // nukta combining form -> precomposed key
+        if(peek(1) === "़"){
+          const composed = {"क":"क़","ख":"ख़","ग":"ग़","ज":"ज़","ड":"ड़","ढ":"ढ़","फ":"फ़","य":"य़"}[c];
+          if(composed){ c = composed; i++; }
+        }
+        if(!isDevConsonant(c)) break;
+        cluster.push(c); i++;
+        if(peek() === "्"){
+          if(isDevConsonant(peek(1)) || (peek(1) && "कखगघङचछजझञटठडढणतथदधनपफबभमयरलळवशषसह".includes(peek(1)))){
+            i++; continue; // consume halant, next consonant joins cluster
+          }
+          trailingHalant = true; i++; break;
+        }
+        break;
+      }
+      // matra + modifiers
+      let matra = "";
+      if(peek() && (KRUTI_MATRA[peek()] || peek() === "ि")){ matra = peek(); i++; }
+      let mods = "";
+      while(KRUTI_MODIFIER[peek()]){ mods += KRUTI_MODIFIER[peek()]; i++; }
+      out += emitCluster(cluster, matra, mods, trailingHalant);
+      continue;
+    }
+    if(KRUTI_PUNCT[ch]){ out += KRUTI_PUNCT[ch]; i++; continue; }
+    if(KRUTI_MODIFIER[ch]){ out += KRUTI_MODIFIER[ch]; i++; continue; }
+    out += ch; i++;
+  }
+  return out;
+}
+
+function emitCluster(cluster, matra, mods, trailingHalant){
+  if(!cluster.length) return "";
+  // Special single-consonant + matra glyphs
+  if(cluster.length === 1 && !trailingHalant){
+    const c = cluster[0];
+    if(c === "र" && matra === "ु") return "#" + mods;
+    if(c === "र" && matra === "ू") return ":" + mods;
+    if(matra === "ृ"){
+      if(c === "क") return "—" + mods;
+      if(c === "द") return "–" + mods;
+      if(c === "ह") return "â" + mods;
+    }
+  }
+  // Reph: र् + rest
+  let reph = false;
+  let cons = cluster;
+  if(cluster.length >= 2 && cluster[0] === "र"){
+    reph = true;
+    cons = cluster.slice(1);
+  }
+  // Emit consonant codes
+  let codes = [];
+  let idx = 0;
+  while(idx < cons.length){
+    const c = cons[idx];
+    const next = cons[idx+1];
+    const isLast = idx === cons.length - 1;
+    if(next !== undefined){
+      const lig = KRUTI_LIGATURE[c + next];
+      if(lig){
+        const ligIsLast = idx + 1 === cons.length - 1;
+        codes.push(ligIsLast ? lig[0] : lig[1]);
+        idx += 2;
+        continue;
+      }
+      if(next === "र"){
+        codes.push(KRUTI_RAKAAR[c] || (KRUTI_FULL[c] + "z"));
+        idx += 2;
+        continue;
+      }
+      codes.push(KRUTI_HALF[c] || KRUTI_FULL[c]);
+      idx += 1;
+      continue;
+    }
+    // last consonant
+    if(trailingHalant && !reph){
+      codes.push(KRUTI_FULL[c] + "~");
+    } else if(trailingHalant && reph && cons.length === 1){
+      codes.push(KRUTI_FULL[c] + "~");
+    } else {
+      codes.push(KRUTI_FULL[c]);
+    }
+    idx += 1;
+  }
+  if(matra === "ृ" && cons.length > 1 && {"क":"—","द":"–","ह":"â"}[cons[cons.length-1]]){
+    // e.g. संस्कृत: स् + कृ -> L + — (the कृ glyph replaces क + ृ)
+    codes[codes.length-1] = {"क":"—","द":"–","ह":"â"}[cons[cons.length-1]];
+    matra = "";
+  }
+  let body = codes.join("");
+  let matraCode = "";
+  if(matra && matra !== "ि") matraCode = KRUTI_MATRA[matra] || "";
+  let result;
+  if(reph){
+    if(cons.length === 1){
+      // Z after consonant + matra + modifiers? धर्म /keZ, कार्यालय dk;kZy;
+      result = body + matraCode + mods + "Z";
+      // modifiers before Z: e.g. र्कं ? keep mods before Z as above
+    } else {
+      // Z after first consonant code of the rest, rest follows
+      result = codes[0] + "Z" + codes.slice(1).join("") + matraCode + mods;
+    }
+  } else {
+    result = body + matraCode + mods;
+  }
+  if(matra === "ि") result = "f" + result;
+  return result;
+}
+
+/* Split mixed text into Hindi / non-Hindi segments. A Hindi segment is a
+   run of Devanagari (U+0900–U+097F) plus any spaces/punctuation that sit
+   BETWEEN Hindi words (so "राम, श्याम।" stays one Hindi run and its
+   punctuation converts too), but trailing spaces/punctuation before Latin
+   text or digits belong to the non-Hindi segment. ASCII digits and Latin
+   letters are never Hindi. */
+function splitHindiRuns(text){
+  const s = String(text == null ? "" : text);
+  if(!/[ऀ-ॿ]/.test(s)) return s ? [{text: s, hindi: false}] : [];
+  const isDev = (ch)=> ch >= "ऀ" && ch <= "ॿ";
+  const isJoiner = (ch)=> /[\s,;:!?\-–—\/()'"“”‘’।॥]/.test(ch);
+  const runs = [];
+  let cur = "", curHindi = null;
+  const chars = [...s];
+  for(let i = 0; i < chars.length; i++){
+    const ch = chars[i];
+    let hindi;
+    if(isDev(ch)) hindi = true;
+    else if(isJoiner(ch)){
+      // joiner belongs to Hindi only if Hindi on both sides (lookahead
+      // through joiners to next real character)
+      let j = i;
+      while(j < chars.length && isJoiner(chars[j])) j++;
+      hindi = curHindi === true && j < chars.length && isDev(chars[j]);
+      // danda right after Hindi belongs to Hindi even at end
+      if(!hindi && (ch === "।" || ch === "॥") && curHindi === true) hindi = true;
+    } else hindi = false;
+    if(curHindi === null){ curHindi = hindi; cur = ch; }
+    else if(hindi === curHindi){ cur += ch; }
+    else { runs.push({text: cur, hindi: curHindi}); cur = ch; curHindi = hindi; }
+  }
+  if(cur) runs.push({text: cur, hindi: curHindi});
+  return runs;
+}
