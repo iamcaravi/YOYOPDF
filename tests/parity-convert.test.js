@@ -54,8 +54,22 @@ beforeAll(() => {
     TOOLS: {},
     ensureJSZip: async () => {},
     ensureXLSX: async () => {},
-    winAnsiSafe: (s) => String(s == null ? "" : s),
+    // Excel to PDF now embeds the same Unicode font as Word to PDF;
+    // mirror the browser globals (lazy-loaders ensureFontkit + fetch of
+    // the vendored font files) so the shipped builder runs unmodified.
+    ensureFontkit: async () => {
+      if (!sandbox.fontkit) {
+        vm.runInContext(readFileSync(resolve(ROOT, "assets/vendor/regenerator-runtime/0.14.1/runtime.js"), "utf8"), sandbox);
+        vm.runInContext(readFileSync(resolve(ROOT, "assets/vendor/pdf-lib-fontkit/1.1.1/fontkit.umd.min.js"), "utf8"), sandbox);
+      }
+    },
+    fetch: async (url) => {
+      const bytes = readFileSync(resolve(ROOT, String(url)));
+      return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+    },
+    crypto: globalThis.crypto,
   });
+  vm.runInContext(readFileSync(resolve(ROOT, "js/core/pdf-processing-utils.js"), "utf8"), sandbox, { filename: "pdf-processing-utils.js" });
   vm.runInContext(readFileSync(resolve(ROOT, "js/core/doc-export-builders.js"), "utf8"), sandbox, { filename: "doc-export-builders.js" });
   vm.runInContext(readFileSync(resolve(ROOT, "js/core/pptx-export.js"), "utf8"), sandbox, { filename: "pptx-export.js" });
   vm.runInContext(readFileSync(resolve(ROOT, "js/tools/pdf-convert-tools.js"), "utf8"), sandbox, { filename: "pdf-convert-tools.js" });

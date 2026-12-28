@@ -389,8 +389,11 @@ function wordCoalesceLegacyTokens(tokens){
 function wordPickFont(text, bold, italic, fonts, style){
   // Keep dates, numbers and punctuation that originated in a legacy Hindi run
   // in the same embedded family as its converted Devanagari neighbours.
+  // Any text a StandardFont cannot encode (₹, emoji, CJK, ...) also goes
+  // to the embedded Unicode font even when italic: HelveticaOblique
+  // measurement throws on it and used to kill the whole conversion.
   const hasDevanagari = /[ऀ-ॿ]/.test(text || "") || !!wordLegacyStyleKey(style);
-  if(hasDevanagari) return bold ? fonts.bold : fonts.regular;
+  if(hasDevanagari || !isWinAnsiEncodable(text || "")) return bold ? fonts.bold : fonts.regular;
   if(bold && italic) return fonts.boldItalic;
   if(italic) return fonts.italic;
   if(bold) return fonts.bold;
@@ -407,7 +410,9 @@ function wordBuildAtoms(paragraph){
   const atoms = [];
   for(const token of wordCoalesceLegacyTokens(paragraph.tokens)){
     if(token.kind === "text"){
-      const text = wordTokenEffectiveText(token);
+      // Drop C0/C1 controls (except tab/newline, handled as whitespace
+      // below): no font can draw them and StandardFont measurement throws.
+      const text = wordTokenEffectiveText(token).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
       if(!text) continue;
       for(const part of text.split(/(\s+)/)){
         if(part === "") continue;
@@ -862,12 +867,17 @@ async function buildWordPdfBytes(sections, loadMediaBytes){
   }
 
   for(const { section, blocks } of sections){
+    // A sectPr with a missing pgSz/pgMar attribute yields null dimensions
+    // from the reader; fall back to A4/1in instead of feeding NaN page
+    // geometry to pdf-lib (which throws or writes a corrupt page box).
+    const dim = (v, dflt) => (isFinite(v) && v > 0 ? v : dflt);
+    const secW = dim(section.widthPt, 595.3), secH = dim(section.heightPt, 841.9);
     geo = {
-      widthPt: section.landscape ? Math.max(section.widthPt, section.heightPt) : section.widthPt,
-      heightPt: section.landscape ? Math.min(section.widthPt, section.heightPt) : section.heightPt,
-      marginTop: section.marginTopPt, marginBottom: section.marginBottomPt,
-      marginLeft: section.marginLeftPt, marginRight: section.marginRightPt,
-      headerPt: section.headerPt, footerPt: section.footerPt,
+      widthPt: section.landscape ? Math.max(secW, secH) : secW,
+      heightPt: section.landscape ? Math.min(secW, secH) : secH,
+      marginTop: dim(section.marginTopPt, 72), marginBottom: dim(section.marginBottomPt, 72),
+      marginLeft: dim(section.marginLeftPt, 72), marginRight: dim(section.marginRightPt, 72),
+      headerPt: dim(section.headerPt, 36), footerPt: dim(section.footerPt, 36),
       header: section.header, footer: section.footer,
     };
     geo.maxWidth = geo.widthPt - geo.marginLeft - geo.marginRight;
@@ -879,6 +889,9 @@ async function buildWordPdfBytes(sections, loadMediaBytes){
   }
 
   if(page && pageLinks.length) wordAddLinkAnnotations(doc, page, pageLinks);
+  // A document with no sections at all must still produce an openable
+  // PDF - pdf-lib happily saves a zero-page file viewers reject.
+  if(!doc.getPageCount()) doc.addPage([595.3, 841.9]);
   return doc.save();
 }
 
@@ -1117,11 +1130,12 @@ TOOLS.pdf2excel = function(){
       if(sharedBounds.length < 2) sharedBounds = [0, (pageData[0] && pageData[0].pageWidthPt) || 612];
       const allRows = [];
       let startRow = 0;
-      const combined = {gridRanges:[], cellStyles:[], rowHeights:{}, cellEdges:[], pageGeometry: pageData[0] ? pageData[0].pageGeometry : null};
+      const combined = {gridRanges:[], cellStyles:[], rowHeights:{}, cellEdges:[], merges:[], pageGeometry: pageData[0] ? pageData[0].pageGeometry : null};
       pageData.forEach((pd, idx)=>{
         if(idx > 0){ allRows.push([]); startRow++; }
         const built = pdfExcelPageToSheet(pd, startRow, sharedBounds);
         built.rows.forEach(r=>allRows.push(r));
+        combined.merges.push(...built.merges);
         combined.gridRanges.push(...built.gridRanges);
         combined.cellStyles.push(...built.cellStyles);
         Object.assign(combined.rowHeights, built.rowHeights);
@@ -1129,19 +1143,20 @@ TOOLS.pdf2excel = function(){
         built.placements.forEach(pl=>imagePlacements.push(Object.assign({sheetIndex: 0}, pl)));
         startRow += built.rows.length;
       });
-      const ws = XLSX.utils.aoa_to_sheet(allRows);
+      const ws = XLSX.utils.aoa_to_sheet(sanitizeSheetRows(allRows));
+      if(combined.merges.length) ws["!merges"] = combined.merges;
       ws["!cols"] = pdfExcelColsFromBounds(sharedBounds);
       ws["!margins"] = {left:0.7, right:0.7, top:0.75, bottom:0.75, header:0.3, footer:0.3};
-      XLSX.utils.book_append_sheet(wb, ws, t("toolPdf2excel.oneSheetName").slice(0,31));
+      XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(t("toolPdf2excel.oneSheetName"), "All pages"));
       pagesFormatting.push(combined);
     } else {
       pageData.forEach((pd, idx)=>{
         const built = pdfExcelPageToSheet(pd, 0, null);
-        const ws = XLSX.utils.aoa_to_sheet(built.rows);
+        const ws = XLSX.utils.aoa_to_sheet(sanitizeSheetRows(built.rows));
         if(built.merges.length) ws["!merges"] = built.merges;
         ws["!cols"] = pdfExcelColsFromBounds(built.colBoundsPt);
         ws["!margins"] = built.margins;
-        XLSX.utils.book_append_sheet(wb, ws, `Page ${pd.i}`.slice(0,31));
+        XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(`Page ${pd.i}`, `Page ${idx+1}`));
         built.placements.forEach(pl=>imagePlacements.push(Object.assign({sheetIndex: idx}, pl)));
         pagesFormatting.push({gridRanges: built.gridRanges, cellStyles: built.cellStyles, rowHeights: built.rowHeights, cellEdges: built.cellEdges, pageGeometry: pd.pageGeometry});
       });
@@ -1390,7 +1405,11 @@ function excelPdfCellText(sheet, row, col){
     try { value = XLSX.utils.format_cell(cell); }
     catch(e) { value = cell.v instanceof Date ? cell.v.toLocaleDateString() : cell.v; }
   }
-  return winAnsiSafe(String(value == null ? "" : value).replace(/\r\n?/g, "\n").replace(/\t/g, "    "));
+  // Keep real Unicode (Hindi, ₹, ...) - buildExcelPdfBytes draws with the
+  // embedded Noto font, so winAnsiSafe's "?" substitution is no longer
+  // needed; only undrawable control characters are dropped.
+  return String(value == null ? "" : value).replace(/\r\n?/g, "\n").replace(/\t/g, "    ")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
 }
 
 /* Reads one cell's style into the small set of visual properties
@@ -1760,7 +1779,13 @@ function excelPdfRowLayout(sheet, row, band, merges, fonts, isHeader, cfgOverrid
     // cells keep their right alignment only when no explicit alignment
     // was set in the workbook.
     const style = excelPdfCellStyle(cell);
-    const font = (isHeader || style.bold) ? (style.italic ? fonts.boldItalic : fonts.bold) : (style.italic ? fonts.italic : fonts.regular);
+    // Italic faces are StandardFonts (WinAnsi only); text they cannot
+    // encode (Hindi, ₹, emoji) falls back to the embedded Unicode font
+    // upright instead of throwing during measurement/drawing.
+    const unicodeText = !isWinAnsiEncodable(text);
+    const font = unicodeText
+      ? ((isHeader || style.bold) ? fonts.bold : fonts.regular)
+      : ((isHeader || style.bold) ? (style.italic ? fonts.boldItalic : fonts.bold) : (style.italic ? fonts.italic : fonts.regular));
     const size = style.size || (isHeader ? cfg.headerFontSize : cfg.fontSize);
     const lines = excelPdfWrapText(text,font,size,width-cfg.paddingX*2);
     const align = style.align || (!isHeader && cell && (cell.t === "n" || cell.t === "d") ? "right" : "left");
@@ -1831,9 +1856,13 @@ async function buildExcelPdfBytes(sheet, sheetName, opts){
     margin: printOpts.margin || EXCEL_PDF_LAYOUT.margin,
   });
   const doc = await PDFDocument.create();
+  // Regular/bold are the embedded Noto Sans Devanagari (same font Word to
+  // PDF uses): Hindi/₹/other Unicode cell text renders for real instead
+  // of winAnsiSafe "?" marks. Italic stays Helvetica Oblique - Noto has
+  // no italic - with a Unicode fallback in excelPdfRowLayout.
   const fonts = {
-    regular: await doc.embedFont(StandardFonts.Helvetica),
-    bold: await doc.embedFont(StandardFonts.HelveticaBold),
+    regular: await embedUnicodeFont(doc, "regular"),
+    bold: await embedUnicodeFont(doc, "bold"),
     italic: await doc.embedFont(StandardFonts.HelveticaOblique),
     boldItalic: await doc.embedFont(StandardFonts.HelveticaBoldOblique),
   };
@@ -1848,7 +1877,7 @@ async function buildExcelPdfBytes(sheet, sheetName, opts){
   }
   if(!range){
     const page = doc.addPage([cfg.pageWidth,cfg.pageHeight]);
-    page.drawText(winAnsiSafe(String(sheetName||"Sheet")).slice(0,90),{x:cfg.margin,y:cfg.pageHeight-cfg.margin-11,size:11,font:boldFont,color:rgb(0.12,0.20,0.13)});
+    page.drawText(stripIllegalXmlChars(String(sheetName||"Sheet")).slice(0,90),{x:cfg.margin,y:cfg.pageHeight-cfg.margin-11,size:11,font:boldFont,color:rgb(0.12,0.20,0.13)});
     page.drawText("This worksheet is empty.",{x:cfg.margin,y:cfg.pageHeight-cfg.margin-cfg.titleHeight-14,size:11,font:regularFont,color:rgb(0.2,0.2,0.2)});
     return doc.save();
   }
@@ -1860,7 +1889,7 @@ async function buildExcelPdfBytes(sheet, sheetName, opts){
   for(let c=range.s.c;c<=range.e.c;c++) if(!(colMeta[c] && colMeta[c].hidden)) visibleCols.push(c);
   if(!visibleRows.length || !visibleCols.length){
     const page = doc.addPage([cfg.pageWidth,cfg.pageHeight]);
-    page.drawText(winAnsiSafe(String(sheetName||"Sheet")).slice(0,90),{x:cfg.margin,y:cfg.pageHeight-cfg.margin-11,size:11,font:boldFont,color:rgb(0.12,0.20,0.13)});
+    page.drawText(stripIllegalXmlChars(String(sheetName||"Sheet")).slice(0,90),{x:cfg.margin,y:cfg.pageHeight-cfg.margin-11,size:11,font:boldFont,color:rgb(0.12,0.20,0.13)});
     page.drawText("This worksheet has no visible cells.",{x:cfg.margin,y:cfg.pageHeight-cfg.margin-cfg.titleHeight-14,size:11,font:regularFont,color:rgb(0.2,0.2,0.2)});
     return doc.save();
   }
@@ -1875,7 +1904,7 @@ async function buildExcelPdfBytes(sheet, sheetName, opts){
     const band = bands[bandIndex];
     const headerLayout = excelPdfRowLayout(sheet,headerRow,band,merges,fonts,true,cfg);
     let page, y, renderedBodyRows;
-    const title = winAnsiSafe(String(sheetName || "Sheet")).slice(0,90) + (bands.length>1 ? `  -  columns ${XLSX.utils.encode_col(band.cols[0])}-${XLSX.utils.encode_col(band.cols[band.cols.length-1])}` : "");
+    const title = stripIllegalXmlChars(String(sheetName || "Sheet")).slice(0,90) + (bands.length>1 ? `  -  columns ${XLSX.utils.encode_col(band.cols[0])}-${XLSX.utils.encode_col(band.cols[band.cols.length-1])}` : "");
 
     function startPage(repeatHeader){
       page = doc.addPage([cfg.pageWidth,cfg.pageHeight]);

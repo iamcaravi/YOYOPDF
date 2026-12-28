@@ -20,7 +20,27 @@ function winAnsiSafe(s){
     .replace(/[“”]/g, '"')
     .replace(/[–—]/g, "-")
     .replace(/…/g, "...")
+    // C0/C1 controls are inside \x00-\xFF but WinAnsi still cannot
+    // encode them - pdf-lib throws on drawText/widthOfTextAtSize.
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
     .replace(/[^\x00-\xFF]/g, "?");
+}
+/* True when every character can be encoded by a pdf-lib StandardFont
+   (WinAnsi): printable ASCII, Latin-1 supplement, and the punctuation
+   WinAnsi maps into 0x80-0x9F (curly quotes, dashes, bullet, euro...).
+   Anything else (Devanagari, ₹, emoji, CJK, controls) must be drawn
+   with the embedded Unicode font instead - StandardFont measurement
+   throws on it, which used to kill whole conversions. */
+const WINANSI_EXTRA_CHARS = new Set("€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ");
+function isWinAnsiEncodable(text){
+  for(const ch of String(text == null ? "" : text)){
+    const code = ch.codePointAt(0);
+    if(code >= 0x20 && code <= 0x7E) continue;
+    if(code >= 0xA0 && code <= 0xFF) continue;
+    if(WINANSI_EXTRA_CHARS.has(ch)) continue;
+    return false;
+  }
+  return true;
 }
 /* Quality floors raised across the board (previously 0.35/0.6/0.85) - at
    quality 0.6 a scanned page's embedded image (where the "image" IS the

@@ -1,6 +1,31 @@
 /* ---- Minimal DOCX builder (text-only, no external docx library needed) ---- */
+/* Characters XML 1.0 forbids outright (most C0 controls, U+FFFE/U+FFFF)
+   plus unpaired surrogates. PDF text extraction routinely yields these
+   (\u0000 padding from embedded-font ToUnicode maps, \u000B/\u000C from
+   layout glyphs); writing even one into document.xml makes the whole
+   .docx unopenable in Word ("problems with the contents"), and the same
+   applies to .xlsx parts Excel reads. They carry no visible meaning, so
+   they are dropped here - the single choke point every DOCX/XLSX string
+   this file emits passes through. Tab/newline are legal XML and kept. */
+function stripIllegalXmlChars(s){
+  return String(s == null ? "" : s)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, "")
+    .replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+}
 function escapeXml(s){
-  return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  return stripIllegalXmlChars(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+/* SheetJS writes cell strings into sheet XML verbatim, control
+   characters included - one \u0000 from extracted PDF text makes Excel
+   refuse the workbook. Every string cell is cleaned before aoa_to_sheet. */
+function sanitizeSheetRows(rows){
+  return (rows || []).map(row => (row || []).map(v => typeof v === "string" ? stripIllegalXmlChars(v) : v));
+}
+/* Excel sheet-name rules: max 31 chars, none of []:*?/\, never blank. */
+function sanitizeSheetName(name, fallback){
+  const cleaned = stripIllegalXmlChars(name).replace(/[\[\]:*?\/\\]/g, " ").trim().slice(0, 31).trim();
+  return cleaned || fallback || "Sheet";
 }
 /* Extracts a page's text as structured paragraphs with per-run bold/
    italic/size instead of one flat unstyled string, so PDF to Word can
@@ -1218,6 +1243,13 @@ async function extractPageVisuals(pdoc, pageNum){
   }
   return {images, shapes, colorSpans};
 }
+/* Border/shading colors land in w:color/w:fill attributes, which Word
+   only accepts as exactly 6 hex digits (or "auto"); anything else is a
+   corrupt-document error, so non-hex values fall back instead of being
+   emitted verbatim. */
+function safeHex6(v, fallback){
+  return (typeof v === "string" && /^[0-9A-Fa-f]{6}$/.test(v)) ? v.toUpperCase() : (fallback || null);
+}
 function rgbToHex(rgb){
   return rgb.map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,"0")).join("").toUpperCase();
 }
@@ -1377,9 +1409,10 @@ function embedImagesIntoTableCells(pageBlocks, pageImages){
    embedding) font. */
 function runFontsXml(text, fontFamily){
   const isDev = DEVANAGARI_RE.test(text);
-  if(isDev && fontFamily) return `<w:rFonts w:ascii="${fontFamily}" w:hAnsi="Nirmala UI" w:cs="Nirmala UI"/>`;
+  const fam = fontFamily ? escapeXmlAttr(fontFamily) : "";
+  if(isDev && fam) return `<w:rFonts w:ascii="${fam}" w:hAnsi="Nirmala UI" w:cs="Nirmala UI"/>`;
   if(isDev) return `<w:rFonts w:cs="Nirmala UI" w:hAnsi="Nirmala UI"/>`;
-  if(fontFamily) return `<w:rFonts w:ascii="${fontFamily}" w:hAnsi="${fontFamily}"/>`;
+  if(fam) return `<w:rFonts w:ascii="${fam}" w:hAnsi="${fam}"/>`;
   return "";
 }
 /* Shared run renderer used both by top-level paragraphs and by table
@@ -1393,16 +1426,19 @@ function runsToXml(runs){
     if(!r.text) return "";
     const fixed = fixDevanagari(r.text);
     const rPr = [runFontsXml(fixed, r.fontFamily)];
+    // CT_RPr child order is schema-fixed (rFonts, b, i, ..., color, ...,
+    // sz, szCs, highlight, u, ...); Word 2010 rejects out-of-order rPr
+    // children, so underline must be emitted AFTER color and size.
     if(r.bold) rPr.push("<w:b/>");
     if(r.italic) rPr.push("<w:i/>");
-    if(r.underline) rPr.push(`<w:u w:val="single"/>`);
     // Skip near-black (nothing gained, it's the default) and near-white
     // (would render as invisible text on the page's white background,
     // since a matching dark cell shading isn't guaranteed to line up).
     if(r.color && !(r.color[0]<20 && r.color[1]<20 && r.color[2]<20) && !(r.color[0]>235 && r.color[1]>235 && r.color[2]>235)){
       rPr.push(`<w:color w:val="${rgbToHex(r.color)}"/>`);
     }
-    if(r.size) rPr.push(`<w:sz w:val="${Math.max(2, Math.round(r.size*2))}"/>`); // DOCX sizes are half-points
+    if(r.size && isFinite(r.size)) rPr.push(`<w:sz w:val="${Math.max(2, Math.min(32767, Math.round(r.size*2)))}"/>`); // DOCX sizes are half-points
+    if(r.underline) rPr.push(`<w:u w:val="single"/>`);
     const rPrXml = rPr.join("") ? `<w:rPr>${rPr.join("")}</w:rPr>` : "";
     return `<w:r>${rPrXml}<w:t xml:space="preserve">${escapeXml(fixed)}</w:t></w:r>`;
   }).join("");
@@ -1440,16 +1476,18 @@ function styledParagraphXml(block){
   // structure instead of one flat run of large bold text. pStyle must
   // be the FIRST child of pPr per the CT_PPr schema order.
   if(block.headingLevel === 1 || block.headingLevel === 2) pPrParts.push(`<w:pStyle w:val="Heading${block.headingLevel}"/>`);
-  if(block.listItem) pPrParts.push(`<w:ind w:left="720"/>`);
-  if(block.align && block.align!=="left") pPrParts.push(`<w:jc w:val="${block.align}"/>`);
   // Both paragraph-to-paragraph spacing (before) and intra-paragraph
   // line spacing (line/lineRule) live on the SAME <w:spacing> element -
   // OOXML only allows one per pPr, so they're merged here rather than
   // emitted as two separate elements (which would be invalid).
+  // CT_PPr child order is schema-fixed: pStyle, ..., spacing, ind, ...,
+  // jc - emitting ind/jc before spacing makes Word 2010 refuse the file.
   const spacingAttrs = [];
-  if(block.spacingBeforePt) spacingAttrs.push(`w:before="${Math.round(block.spacingBeforePt*20)}"`);
-  if(block.lineSpacingPt) spacingAttrs.push(`w:line="${Math.max(1, Math.round(block.lineSpacingPt*20))}" w:lineRule="atLeast"`);
+  if(block.spacingBeforePt && isFinite(block.spacingBeforePt)) spacingAttrs.push(`w:before="${Math.max(-31680, Math.min(31680, Math.round(block.spacingBeforePt*20)))}"`);
+  if(block.lineSpacingPt && isFinite(block.lineSpacingPt)) spacingAttrs.push(`w:line="${Math.max(1, Math.min(31680, Math.round(block.lineSpacingPt*20)))}" w:lineRule="atLeast"`);
   if(spacingAttrs.length) pPrParts.push(`<w:spacing ${spacingAttrs.join(" ")}/>`);
+  if(block.listItem) pPrParts.push(`<w:ind w:left="720"/>`);
+  if(["center","right","both","distribute"].includes(block.align)) pPrParts.push(`<w:jc w:val="${block.align}"/>`);
   const pPr = pPrParts.length ? `<w:pPr>${pPrParts.join("")}</w:pPr>` : "";
   return `<w:p>${pPr}${runsXml}</w:p>`;
 }
@@ -1459,21 +1497,25 @@ function styledParagraphXml(block){
 function tableBlockXml(block){
   const cols = block.rows.reduce((m,r)=>Math.max(m, r.reduce((s,c)=>s+(c.span||1),0)), 1);
   const gridCols = Array.from({length:cols}).map(()=>`<w:gridCol/>`).join("");
-  const borderColor = block.borderHex || "BFBFBF";
+  const borderColor = safeHex6(block.borderHex, "BFBFBF");
   const borderSize=Math.max(2,Math.min(24,Math.round((block.borderWidthPt||0.5)*8)));
-  const borderSide=name=>block.borderHex ? `<w:${name} w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/>` : `<w:${name} w:val="nil"/>`;
+  const hasBorder = !!safeHex6(block.borderHex);
+  const borderSide=name=>hasBorder ? `<w:${name} w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/>` : `<w:${name} w:val="nil"/>`;
   const border = `${borderSide("top")}${borderSide("left")}${borderSide("bottom")}${borderSide("right")}`;
-  const shd = block.shadeHex ? `<w:shd w:val="clear" w:fill="${block.shadeHex}"/>` : "";
+  const shadeHex = safeHex6(block.shadeHex);
+  const shd = shadeHex ? `<w:shd w:val="clear" w:fill="${shadeHex}"/>` : "";
   const rowsXml = block.rows.map(row=>{
     const cellsXml = row.map(cell=>{
       const cellText = cell.text || "";
       const t = escapeXml(cellText);
-      const spanXml = cell.span > 1 ? `<w:gridSpan w:val="${cell.span}"/>` : "";
-      return `<w:tc><w:tcPr><w:tcBorders>${border}</w:tcBorders>${shd}${spanXml}<w:tcMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${runFontsXml(cellText, null)}<w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:p></w:tc>`;
+      const spanXml = cell.span > 1 ? `<w:gridSpan w:val="${Math.round(cell.span)}"/>` : "";
+      // CT_TcPr order: tcW, gridSpan, hMerge, vMerge, tcBorders, shd, noWrap, tcMar, ..., vAlign.
+      return `<w:tc><w:tcPr>${spanXml}<w:tcBorders>${border}</w:tcBorders>${shd}<w:tcMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${runFontsXml(cellText, null)}<w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:p></w:tc>`;
     }).join("");
     return `<w:tr>${cellsXml}</w:tr>`;
   }).join("");
-  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/><w:tblBorders>${border}${block.borderHex?`<w:insideH w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/><w:insideV w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/>`:`<w:insideH w:val="nil"/><w:insideV w:val="nil"/>`}</w:tblBorders></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
+  // CT_TblPr order: tblW, jc, tblCellSpacing, tblInd, tblBorders, shd, tblLayout, tblCellMar, tblLook.
+  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${border}${hasBorder?`<w:insideH w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/><w:insideV w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/>`:`<w:insideH w:val="nil"/><w:insideV w:val="nil"/>`}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
 }
 /* Real ruling-line table with true row/col spans (see
    detectRulingGridTable). Unlike tableBlockXml's auto-width gap-detected
@@ -1498,7 +1540,12 @@ function buildPictureXml(im, zipCtx, maxWidthEmu){
   zipCtx.relEntries.push(`<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${fname}"/>`);
   let cx = im.widthPt!=null ? Math.round(im.widthPt*12700) : pxToEmu(im.width);
   let cy = im.heightPt!=null ? Math.round(im.heightPt*12700) : pxToEmu(im.height);
-  if(maxWidthEmu && cx > maxWidthEmu){ const ratio = maxWidthEmu/cx; cx = maxWidthEmu; cy = Math.round(cy*ratio); }
+  // wp:extent/a:ext must be positive integers - a 0/NaN/negative extent
+  // (zero-size image box in the source PDF) makes Word refuse the file.
+  if(!isFinite(cx) || cx < 1) cx = 12700;
+  if(!isFinite(cy) || cy < 1) cy = 12700;
+  cx = Math.min(cx, 100000000); cy = Math.min(cy, 100000000);
+  if(maxWidthEmu && cx > maxWidthEmu){ const ratio = maxWidthEmu/cx; cx = maxWidthEmu; cy = Math.max(1, Math.round(cy*ratio)); }
   const picXml = `<pic:pic><pic:nvPicPr><pic:cNvPr id="${imgCounter}" name="Picture ${imgCounter}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>`;
   return {picXml, cx, cy, imgCounter, relId};
 }
@@ -1516,7 +1563,7 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
   const colWidthsTwips = widthsPt.map(w=>Math.max(1, Math.round(w*20)));
   const totalTwips = colWidthsTwips.reduce((a,b)=>a+b, 0);
   const gridCols = colWidthsTwips.map(w=>`<w:gridCol w:w="${w}"/>`).join("");
-  const borderColor = block.borderHex || "000000";
+  const borderColor = safeHex6(block.borderHex, "000000");
   const borderSize=Math.max(2,Math.min(24,Math.round((block.borderWidthPt||0.5)*8)));
   const borderSide=(name,on)=>`<w:${name} w:val="${on?"single":"nil"}"${on?` w:sz="${borderSize}" w:color="${borderColor}"`:""}/>`;
   const cellBorder=(cell,row)=>`<w:tcBorders>${borderSide("top",block.bordered!==false && row===cell.r0 && (!cell.edges||cell.edges.top))}${borderSide("left",block.bordered!==false && (!cell.edges||cell.edges.left))}${borderSide("bottom",block.bordered!==false && row===cell.r0+cell.rowSpan-1 && (!cell.edges||cell.edges.bottom))}${borderSide("right",block.bordered!==false && (!cell.edges||cell.edges.right))}</w:tcBorders>`;
@@ -1538,13 +1585,13 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
       if(!cell || cell.c0 !== c){ c++; continue; }
       const cellWidthTwips = colWidthsTwips.slice(cell.c0, cell.c0+cell.colSpan).reduce((a,b)=>a+b, 0);
       const tcW = `<w:tcW w:w="${cellWidthTwips}" w:type="dxa"/>`;
-      const spanXml = cell.colSpan > 1 ? `<w:gridSpan w:val="${cell.colSpan}"/>` : "";
+      const spanXml = cell.colSpan > 1 ? `<w:gridSpan w:val="${Math.round(cell.colSpan)}"/>` : "";
       if(cell.r0 === r){
         const vMergeXml = cell.rowSpan > 1 ? `<w:vMerge w:val="restart"/>` : "";
         const t = escapeXml(cell.text || "");
-        const jcXml = cell.align && cell.align!=="left" ? `<w:jc w:val="${cell.align}"/>` : "";
-        const vAlignXml = cell.vAlign && cell.vAlign!=="top" ? `<w:vAlign w:val="${cell.vAlign}"/>` : "";
-        const padLeftTwips = Math.round((cell.padLeftPt!=null ? cell.padLeftPt : 4) * 20);
+        const jcXml = ["center","right","both","distribute"].includes(cell.align) ? `<w:jc w:val="${cell.align}"/>` : "";
+        const vAlignXml = ["center","bottom"].includes(cell.vAlign) ? `<w:vAlign w:val="${cell.vAlign}"/>` : "";
+        const padLeftTwips = Math.max(0, Math.min(31680, Math.round((cell.padLeftPt!=null && isFinite(cell.padLeftPt) ? cell.padLeftPt : 4) * 20)));
         // Ruling-grid cells carry real per-line runs (built by
         // linesToParagraphs, including any detected hard line breaks
         // between original PDF lines) - use those directly instead of
@@ -1562,25 +1609,29 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
           const cellMaxWidthEmu = Math.max(1, cellWidthTwips - 8) * 635;
           cellImagesXml = cell.images.map(im=>inlinePictureParagraphXml(im, zipCtx, cellMaxWidthEmu)).join("");
         }
-        const shd=(cell.shadeHex||block.shadeHex) ? `<w:shd w:val="clear" w:fill="${cell.shadeHex||block.shadeHex}"/>` : "";
-        rowXml += `<w:tc><w:tcPr>${tcW}${cellBorder(cell,r)}${shd}${spanXml}${vMergeXml}${vAlignXml}<w:tcMar><w:left w:w="${padLeftTwips}" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p>${jcXml?`<w:pPr>${jcXml}</w:pPr>`:""}${cellContentXml}</w:p>${cellImagesXml}</w:tc>`;
+        const cellShade = safeHex6(cell.shadeHex) || safeHex6(block.shadeHex);
+        const shd = cellShade ? `<w:shd w:val="clear" w:fill="${cellShade}"/>` : "";
+        // CT_TcPr order: tcW, gridSpan, vMerge, tcBorders, shd, tcMar, vAlign.
+        rowXml += `<w:tc><w:tcPr>${tcW}${spanXml}${vMergeXml}${cellBorder(cell,r)}${shd}<w:tcMar><w:left w:w="${padLeftTwips}" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar>${vAlignXml}</w:tcPr><w:p>${jcXml?`<w:pPr>${jcXml}</w:pPr>`:""}${cellContentXml}</w:p>${cellImagesXml}</w:tc>`;
       } else {
-        const shd=(cell.shadeHex||block.shadeHex) ? `<w:shd w:val="clear" w:fill="${cell.shadeHex||block.shadeHex}"/>` : "";
-        rowXml += `<w:tc><w:tcPr>${tcW}${cellBorder(cell,r)}${shd}${spanXml}<w:vMerge/></w:tcPr><w:p/></w:tc>`;
+        const cellShade = safeHex6(cell.shadeHex) || safeHex6(block.shadeHex);
+        const shd = cellShade ? `<w:shd w:val="clear" w:fill="${cellShade}"/>` : "";
+        rowXml += `<w:tc><w:tcPr>${tcW}${spanXml}<w:vMerge/>${cellBorder(cell,r)}${shd}</w:tcPr><w:p/></w:tc>`;
       }
       c += cell.colSpan;
     }
     const rowHeightPt=block.rowBounds && block.rowBounds.length>r+1 ? Math.max(1,block.rowBounds[r]-block.rowBounds[r+1]) : null;
-    rowsXml += `<w:tr>${rowHeightPt?`<w:trPr><w:cantSplit/><w:trHeight w:val="${Math.round(rowHeightPt*20)}" w:hRule="atLeast"/></w:trPr>`:""}${rowXml}</w:tr>`;
+    rowsXml += `<w:tr>${rowHeightPt?`<w:trPr><w:cantSplit/><w:trHeight w:val="${Math.max(1, Math.min(31680, Math.round(rowHeightPt*20)))}" w:hRule="atLeast"/></w:trPr>`:""}${rowXml}</w:tr>`;
   }
-  return `<w:tbl><w:tblPr><w:tblW w:w="${totalTwips}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders>${tableBorders}</w:tblBorders></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblW w:w="${totalTwips}" w:type="dxa"/><w:tblBorders>${tableBorders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
 }
 function columnsBlockXml(block){
   const leftXml = block.left.map(styledParagraphXml).join("") || "<w:p/>";
   const rightXml = block.right.map(styledParagraphXml).join("") || "<w:p/>";
   const noBorder = `<w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>`;
-  const shd = block.shadeHex ? `<w:shd w:val="clear" w:fill="${block.shadeHex}"/>` : "";
-  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/><w:tblBorders>${noBorder}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr>${shd}</w:tcPr>${leftXml}</w:tc><w:tc><w:tcPr>${shd}</w:tcPr>${rightXml}</w:tc></w:tr></w:tbl>`;
+  const colShade = safeHex6(block.shadeHex);
+  const shd = colShade ? `<w:shd w:val="clear" w:fill="${colShade}"/>` : "";
+  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr>${shd}</w:tcPr>${leftXml}</w:tc><w:tc><w:tcPr>${shd}</w:tcPr>${rightXml}</w:tc></w:tr></w:tbl>`;
 }
 /* A vector-drawn rule with no text attached to it (page/section divider,
    e.g. the line under a heading or between report sections) - approximated
@@ -2544,6 +2595,14 @@ async function applyCellFormattingToXlsx(wbArray, pages){
   }));
   if(!pages.some(p=>p.gridRanges.length || p.cellStyles.length || Object.keys(p.rowHeights).length || p.pageGeometry)) return wbArray;
   const zip = await JSZip.loadAsync(wbArray);
+  // Defense in depth: SheetJS writes string cells verbatim, so any
+  // illegal XML character that reached the package (extracted PDF text
+  // is the usual source) is stripped from the text-bearing parts here
+  // too, not only at row-build time in the tool.
+  for(const part of ["xl/sharedStrings.xml", "xl/styles.xml"]){
+    const entry = zip.file(part);
+    if(entry) zip.file(part, stripIllegalXmlChars(await entry.async("string")));
+  }
   let stylesXml = await zip.file("xl/styles.xml").async("string");
 
   const fontsMatch = /<fonts count="(\d+)">([\s\S]*?)<\/fonts>/.exec(stylesXml);
@@ -2566,8 +2625,12 @@ async function applyCellFormattingToXlsx(wbArray, pages){
     // own format for an explicit RGB color. Falls back to the sheet's
     // theme color (automatic/black) exactly as before when no real,
     // non-black color was detected - never invents one.
-    const colorXml = colorHex ? `<color rgb="FF${colorHex}"/>` : `<color theme="1"/>`;
-    fontsInner += `<font>${bold?"<b/>":""}${italic?"<i/>":""}${underline?"<u/>":""}<sz val="${sizePt||11}"/>${colorXml}${nameXml}</font>`;
+    const safeColor = safeHex6(colorHex);
+    const colorXml = safeColor ? `<color rgb="FF${safeColor}"/>` : `<color theme="1"/>`;
+    // Excel font sizes are 1..409pt; anything outside makes Excel repair
+    // (or refuse) the workbook.
+    const szVal = Math.max(1, Math.min(409, isFinite(sizePt) && sizePt ? sizePt : 11));
+    fontsInner += `<font>${bold?"<b/>":""}${italic?"<i/>":""}${underline?"<u/>":""}<sz val="${szVal}"/>${colorXml}${nameXml}</font>`;
     fontIdByKey.set(key, id);
     return id;
   }
@@ -2582,7 +2645,8 @@ async function applyCellFormattingToXlsx(wbArray, pages){
   // to keep the cell's own dark text legible) - same dedup discipline as
   // fonts/borders/numFmts above, only the fill combinations that actually
   // occur get a real <fill> entry.
-  function fillIdFor(hex){
+  function fillIdFor(hexIn){
+    const hex = safeHex6(hexIn);
     if(!hex) return 0; // solid "no fill" - index 0 in every SheetJS-written styles.xml
     if(fillIdByKey.has(hex)) return fillIdByKey.get(hex);
     const id = fillCount++;
@@ -2647,7 +2711,7 @@ async function applyCellFormattingToXlsx(wbArray, pages){
     if(xfIdByKey.has(key)) return xfIdByKey.get(key);
     const id = xfCount++;
     const alignParts = [];
-    if(style.align) alignParts.push(`horizontal="${style.align}"`);
+    if(["left","center","right","justify","fill","distributed","centerContinuous"].includes(style.align)) alignParts.push(`horizontal="${style.align}"`);
     if(style.valign && VALIGN[style.valign]) alignParts.push(`vertical="${VALIGN[style.valign]}"`);
     if(style.wrap) alignParts.push('wrapText="1"');
     const attrs = `numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fId}" borderId="${bId}" xfId="0"`
@@ -2675,8 +2739,12 @@ async function applyCellFormattingToXlsx(wbArray, pages){
     const sheetFile = zip.file(sheetPath);
     if(!sheetFile) continue; // no sheet at this index (shouldn't happen; defensive)
     if(!gridRanges.length && !cellStyles.length && !Object.keys(rowHeights).length && !pageGeometry) continue;
-    let sheetXml = await sheetFile.async("string");
+    let sheetXml = stripIllegalXmlChars(await sheetFile.async("string"));
+    // An empty sheet serializes as <sheetData/> - normalize so the row
+    // rebuild below always has a real element to replace.
+    if(!/<sheetData>/.test(sheetXml)) sheetXml = sheetXml.replace(/<sheetData\s*\/>/, "<sheetData></sheetData>");
     const sheetDataMatch = /<sheetData>([\s\S]*?)<\/sheetData>/.exec(sheetXml);
+    if(!sheetDataMatch) continue;
     const rowRe = /<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g;
     const rowsByNum = new Map();
     let m;
@@ -2741,9 +2809,10 @@ async function applyCellFormattingToXlsx(wbArray, pages){
         .map(([, cell]) => `<c r="${cell.ref}"${cell.attrs}${cell.body}`).join("");
       let attrs = existing ? existing.attrs : "";
       const heightPt = rowHeights[r];
-      if(heightPt){
+      if(heightPt && isFinite(heightPt)){
         attrs = attrs.replace(/\s*ht="[^"]*"/, "").replace(/\s*customHeight="[^"]*"/, "");
-        attrs += ` ht="${heightPt.toFixed(2)}" customHeight="1"`;
+        // Excel caps custom row height at 409.5pt.
+        attrs += ` ht="${Math.max(0, Math.min(409.5, heightPt)).toFixed(2)}" customHeight="1"`;
       }
       rowsByNum.set(excelRow, {attrs, inner: innerXml || (existing ? existing.inner : "")});
     }
@@ -2765,6 +2834,21 @@ async function applyCellFormattingToXlsx(wbArray, pages){
     const newRowsXml = [...rowsByNum.entries()].sort((a,b)=>a[0]-b[0])
       .map(([num, row]) => `<row r="${num}"${row.attrs}>${row.inner}</row>`).join("");
     sheetXml = sheetXml.replace(sheetDataMatch[0], () => `<sheetData>${newRowsXml}</sheetData>`);
+    // Styled-but-empty cells added above can sit outside SheetJS's own
+    // <dimension> ref; widen it to cover every row/cell now present so
+    // the declared range never contradicts the sheet data.
+    {
+      let maxRow = 0, maxCol = 0;
+      rowsByNum.forEach((row, num)=>{
+        maxRow = Math.max(maxRow, num);
+        for(const cm of row.inner.matchAll(/<c r="([A-Z]+)\d+"/g)) maxCol = Math.max(maxCol, colLetterToIndex(cm[1]));
+      });
+      if(maxRow > 0){
+        const dimRef = `A1:${XLSX.utils.encode_cell({r: maxRow-1, c: maxCol})}`;
+        if(/<dimension[^>]*\/>/.test(sheetXml)) sheetXml = sheetXml.replace(/<dimension[^>]*\/>/, () => `<dimension ref="${dimRef}"/>`);
+        else sheetXml = sheetXml.replace(/(<worksheet\b[^>]*>)/, (m0, g1) => g1 + `<dimension ref="${dimRef}"/>`);
+      }
+    }
 
     if(pageGeometry){
       // Deliberately NOT using fitToWidth/fitToHeight: that forces Excel to
@@ -2942,9 +3026,10 @@ async function buildBasicDocx(paragraphs){
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>`);
-  const bodyParas = paragraphs.map(p=>{
-    if(!p.trim()) return `<w:p/>`;
-    return `<w:p><w:r><w:t xml:space="preserve">${escapeXml(p)}</w:t></w:r></w:p>`;
+  const bodyParas = (paragraphs || []).map(p=>{
+    const text = p == null ? "" : String(p);
+    if(!text.trim()) return `<w:p/>`;
+    return `<w:p><w:r><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
   }).join("");
   zip.folder("word").file("document.xml",
 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -2974,13 +3059,15 @@ const DEVANAGARI_RE = /[ऀ-ॿ]/;
    repeated on every page) rather than per-section headers. */
 function sectPrXml(sizeObj, headerRid, footerRid){
   let pgW = 11906, pgH = 16838, orient = "";
-  if(sizeObj && sizeObj.widthPt && sizeObj.heightPt){
-    pgW = Math.round(sizeObj.widthPt*20);
-    pgH = Math.round(sizeObj.heightPt*20);
+  if(sizeObj && isFinite(sizeObj.widthPt) && isFinite(sizeObj.heightPt) && sizeObj.widthPt > 0 && sizeObj.heightPt > 0){
+    // ST_TwipsMeasure caps at 31680 twips (22in); a large-format PDF page
+    // beyond that must clamp or Word rejects the section properties.
+    pgW = Math.max(144, Math.min(31680, Math.round(sizeObj.widthPt*20)));
+    pgH = Math.max(144, Math.min(31680, Math.round(sizeObj.heightPt*20)));
     if(pgW > pgH) orient = ' w:orient="landscape"';
   }
   const fallbackMargin = Math.max(360, Math.min(1417, Math.floor(Math.min(pgW,pgH)/2) - 200));
-  const marginTwips = value => Number.isFinite(value) ? Math.max(0,Math.round(value*20)) : fallbackMargin;
+  const marginTwips = value => Number.isFinite(value) ? Math.max(0,Math.min(31680,Math.round(value*20))) : fallbackMargin;
   const top=marginTwips(sizeObj && sizeObj.marginTopPt), right=marginTwips(sizeObj && sizeObj.marginRightPt);
   const bottom=marginTwips(sizeObj && sizeObj.marginBottomPt), left=marginTwips(sizeObj && sizeObj.marginLeftPt);
   const refs = (headerRid ? `<w:headerReference w:type="default" r:id="${headerRid}"/>` : "")
@@ -3065,7 +3152,8 @@ function pageLayoutBlockXml(pageBlock, renderBlock){
       const entry=sorted[0];
       const leftIndent=Math.max(0,entry.bounds.left-contentBox.marginLeftPt);
       const rightIndent=Math.max(0,contentBox.widthPt-contentBox.marginRightPt-entry.bounds.right);
-      return `<w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/><w:tcMar><w:left w:w="${Math.round(leftIndent*20)}" w:type="dxa"/><w:right w:w="${Math.round(rightIndent*20)}" w:type="dxa"/><w:top w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/></w:tcMar></w:tcPr>${renderNested(entry)}</w:tc>`;
+      // CT_TcMar child order: top, start, left, bottom, end, right.
+      return `<w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/><w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="${Math.max(0,Math.round(leftIndent*20))}" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="${Math.max(0,Math.round(rightIndent*20))}" w:type="dxa"/></w:tcMar></w:tcPr>${renderNested(entry)}</w:tc>`;
     }
     const segments=[];
     let cursor=contentBox.marginLeftPt;
@@ -3081,23 +3169,23 @@ function pageLayoutBlockXml(pageBlock, renderBlock){
     const widths=segments.map(segment=>Math.max(1,Math.round(segment.width*20)));
     const grid=widths.map(width=>`<w:gridCol w:w="${width}"/>`).join("");
     const cells=segments.map((segment,index)=>`<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/><w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar></w:tcPr>${segment.entry?renderNested(segment.entry):"<w:p/>"}</w:tc>`).join("");
-    const nested=`<w:tbl><w:tblPr><w:tblW w:w="${usableTwips}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar><w:tblBorders>${noBorder}</w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid><w:tr>${cells}</w:tr></w:tbl><w:p/>`;
+    const nested=`<w:tbl><w:tblPr><w:tblW w:w="${usableTwips}" w:type="dxa"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${grid}</w:tblGrid><w:tr>${cells}</w:tr></w:tbl><w:p/>`;
     return `<w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr>${nested}</w:tc>`;
   }
   let rows="";
   if(bands.length){
     const firstGap=Math.max(0,bands[0].top-contentBox.marginTopPt);
-    if(firstGap>0.5) rows+=`<w:tr><w:trPr><w:trHeight w:val="${Math.round(firstGap*20)}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>`;
+    if(firstGap>0.5) rows+=`<w:tr><w:trPr><w:trHeight w:val="${Math.max(1,Math.min(31680,Math.round(firstGap*20)))}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>`;
     bands.forEach((band,index)=>{
       const next=bands[index+1];
       const sourceHeight=Math.max(1,band.flowBottom-band.top);
       const slotPt=Math.max(sourceHeight,next ? next.top-band.top : sourceHeight);
-      rows+=`<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${Math.round(slotPt*20)}" w:hRule="exact"/></w:trPr>${bandContentXml(band)}</w:tr>`;
+      rows+=`<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${Math.max(1,Math.min(31680,Math.round(slotPt*20)))}" w:hRule="exact"/></w:trPr>${bandContentXml(band)}</w:tr>`;
     });
   } else {
     rows=`<w:tr><w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>`;
   }
-  return `<w:tbl><w:tblPr><w:tblW w:w="${usableTwips}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar><w:tblBorders>${noBorder}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="${usableTwips}"/></w:tblGrid>${rows}</w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblW w:w="${usableTwips}" w:type="dxa"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="${usableTwips}"/></w:tblGrid>${rows}</w:tbl>`;
 }
 
 /* Whether a block (of ANY type - paragraph, table, gridtable, columns)
@@ -3322,7 +3410,8 @@ async function embedImagesInXlsx(wbArray, placements){
   let mediaCounter = 0;
   for(const [sheetIdx, sheetPlacements] of bySheet.entries()){
     const drawingN = sheetIdx+1; // one drawing part per sheet that has images, numbered by sheet index - always unique, no cross-sheet collision
-    ct = ct.replace("</Types>", `<Override PartName="/xl/drawings/drawing${drawingN}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`);
+    if(!ct.includes(`PartName="/xl/drawings/drawing${drawingN}.xml"`))
+      ct = ct.replace("</Types>", () => `<Override PartName="/xl/drawings/drawing${drawingN}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`);
 
     let drawingRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`;
     let anchors = "";
@@ -3342,9 +3431,21 @@ async function embedImagesInXlsx(wbArray, placements){
 <xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${anchors}</xdr:wsDr>`);
 
     const sheetPath = `xl/worksheets/sheet${sheetIdx+1}.xml`;
-    let sheetXml = await zip.file(sheetPath).async("string");
+    let sheetXml = stripIllegalXmlChars(await zip.file(sheetPath).async("string"));
     if(!/xmlns:r=/.test(sheetXml)) sheetXml = sheetXml.replace("<worksheet ", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ');
-    sheetXml = sheetXml.replace("</worksheet>", '<drawing r:id="rIdDrawing1"/></worksheet>');
+    // CT_Worksheet order: ... ignoredErrors, smartTags, drawing,
+    // legacyDrawing, ... - appending <drawing> just before </worksheet>
+    // puts it AFTER a comments <legacyDrawing> (added by
+    // applyCellFormattingToXlsx, which runs first), an ordering
+    // violation Excel repairs/refuses. Insert in the real slot.
+    if(!/<drawing\s/.test(sheetXml)){
+      const drawingXml = '<drawing r:id="rIdDrawing1"/>';
+      const afterDrawingTags = ["legacyDrawing","legacyDrawingHF","drawingHF","picture","oleObjects","controls","webPublishItems","tableParts","extLst"];
+      const afterDrawingRe = new RegExp(`<(?:${afterDrawingTags.join("|")})[ >/]`);
+      const dm = afterDrawingRe.exec(sheetXml);
+      if(dm) sheetXml = sheetXml.slice(0, dm.index) + drawingXml + sheetXml.slice(dm.index);
+      else sheetXml = sheetXml.replace("</worksheet>", () => drawingXml + "</worksheet>");
+    }
     zip.file(sheetPath, sheetXml);
 
     const relsPath = `xl/worksheets/_rels/sheet${sheetIdx+1}.xml.rels`;
@@ -3352,7 +3453,8 @@ async function embedImagesInXlsx(wbArray, placements){
     let sheetRels;
     if(existingRels){
       sheetRels = await existingRels.async("string");
-      sheetRels = sheetRels.replace("</Relationships>", `<Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawingN}.xml"/></Relationships>`);
+      if(!/Id="rIdDrawing1"/.test(sheetRels))
+        sheetRels = sheetRels.replace("</Relationships>", () => `<Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawingN}.xml"/></Relationships>`);
     } else {
       sheetRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawingN}.xml"/></Relationships>`;
