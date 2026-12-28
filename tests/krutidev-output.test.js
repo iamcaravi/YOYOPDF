@@ -118,7 +118,7 @@ describe("PDF to Word (buildMixedDocx) Kruti Dev output", () => {
     expect(doc).toContain('w:ascii="Kruti Dev 010"');
     expect(doc).toContain('w:hAnsi="Kruti Dev 010"');
     expect(doc).toContain("<w:b/>");
-    expect(doc).toContain('<w:sz w:val="28"/>');
+    expect(doc).toContain('<w:sz w:val="26"/>');
     expect(doc).toContain('<w:jc w:val="center"/>');
     // Mixed run split: English/digits stay readable, Hindi converted
     expect(doc).toContain("Name: ");

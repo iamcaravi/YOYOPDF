@@ -1067,7 +1067,7 @@ function buildBorderlessTable(run, pageWidth){
 
   return {
     nRows: rowSlotsAll.length, nCols, cells,
-    colWidthsPt: bandXs.map((x,i)=>bandRight[i]-x),
+    colWidthsPt: bandXs.map((x,i)=> i+1 < bandXs.length ? bandXs[i+1]-x : bandRight[i]-x),
     colBounds: bandXs.concat([bandRight[bandRight.length-1]]), rowBounds,
     confidence,
     // No real ruling-line/vector evidence exists for this table at all -
@@ -1470,7 +1470,10 @@ function runsToXml(runs){
     if(r.color && !(r.color[0]<20 && r.color[1]<20 && r.color[2]<20) && !(r.color[0]>235 && r.color[1]>235 && r.color[2]>235)){
       fmtParts.push(`<w:color w:val="${rgbToHex(r.color)}"/>`);
     }
-    if(r.size && isFinite(r.size)) fmtParts.push(`<w:sz w:val="${Math.max(2, Math.min(32767, Math.round(r.size*2)))}"/>`); // DOCX sizes are half-points
+    // 0.92 scale compensates Word/LibreOffice font metrics (Calibri/
+    // Carlito line heights run taller than the PDF's embedded font at
+    // the same nominal size, inflating dense pages past their length).
+    if(r.size && isFinite(r.size)) fmtParts.push(`<w:sz w:val="${Math.max(2, Math.min(32767, Math.round(r.size*0.92*2)))}"/><w:szCs w:val="${Math.max(2, Math.min(32767, Math.round(r.size*0.92*2)))}"/>`);
     if(r.underline) fmtParts.push(`<w:u w:val="single"/>`);
     const fmtXml = fmtParts.join("");
     return textRunsXml(fixDevanagari(r.text), (isHindi, segText)=>
@@ -1517,8 +1520,12 @@ function styledParagraphXml(block){
   // CT_PPr child order is schema-fixed: pStyle, ..., spacing, ind, ...,
   // jc - emitting ind/jc before spacing makes Word 2010 refuse the file.
   const spacingAttrs = [];
-  if(block.spacingBeforePt && isFinite(block.spacingBeforePt)) spacingAttrs.push(`w:before="${Math.max(-31680, Math.min(31680, Math.round(block.spacingBeforePt*20)))}"`);
-  if(block.lineSpacingPt && isFinite(block.lineSpacingPt)) spacingAttrs.push(`w:line="${Math.max(1, Math.min(31680, Math.round(block.lineSpacingPt*20)))}" w:lineRule="atLeast"`);
+  if(block.spacingBeforePt && isFinite(block.spacingBeforePt)) spacingAttrs.push(`w:before="${Math.max(0, Math.min(80, Math.round(block.spacingBeforePt*20)))}"`);
+  if(block.lineSpacingPt && isFinite(block.lineSpacingPt)){
+    const maxRunSize = Math.max(0, ...(block.runs||[]).map(r=>Number(r.size)||0));
+    const linePt = Math.max(block.lineSpacingPt, maxRunSize ? maxRunSize*1.04 : 0);
+    spacingAttrs.push(`w:line="${Math.max(1, Math.min(31680, Math.round(linePt*20)))}" w:lineRule="exact"`);
+  }
   if(spacingAttrs.length) pPrParts.push(`<w:spacing ${spacingAttrs.join(" ")}/>`);
   if(block.listItem) pPrParts.push(`<w:ind w:left="720"/>`);
   if(["center","right","both","distribute"].includes(block.align)) pPrParts.push(`<w:jc w:val="${block.align}"/>`);
@@ -1530,7 +1537,24 @@ function styledParagraphXml(block){
    table width - see extractPageBlocks). */
 function tableBlockXml(block){
   const cols = block.rows.reduce((m,r)=>Math.max(m, r.reduce((s,c)=>s+(c.span||1),0)), 1);
-  const gridCols = Array.from({length:cols}).map(()=>`<w:gridCol/>`).join("");
+  // Proportional column widths from each column's longest cell content.
+  // Empty <w:gridCol/> with fixed layout collapses columns in
+  // Word/LibreOffice (words wrapping letter by letter); explicit widths
+  // keep the table at full available width with sane proportions.
+  const colWeights = new Array(cols).fill(4);
+  block.rows.forEach(row=>{
+    let ci = 0;
+    row.forEach(cell=>{
+      const span = cell.span || 1;
+      const len = Math.min(60, (cell.text || "").trim().length);
+      for(let k=0;k<span;k++) colWeights[ci+k] = Math.max(colWeights[ci+k], len/span);
+      ci += span;
+    });
+  });
+  const totalWeight = colWeights.reduce((a,b)=>a+b,0) || 1;
+  const availTwips = Math.round((block._availableWidthPt || 540) * 20);
+  const colTwips = colWeights.map(w=>Math.max(360, Math.round(availTwips * w/totalWeight)));
+  const gridCols = colTwips.map(w=>`<w:gridCol w:w="${w}"/>`).join("");
   const borderColor = safeHex6(block.borderHex, "BFBFBF");
   const borderSize=Math.max(2,Math.min(24,Math.round((block.borderWidthPt||0.5)*8)));
   const hasBorder = !!safeHex6(block.borderHex);
@@ -1539,16 +1563,19 @@ function tableBlockXml(block){
   const shadeHex = safeHex6(block.shadeHex);
   const shd = shadeHex ? `<w:shd w:val="clear" w:fill="${shadeHex}"/>` : "";
   const rowsXml = block.rows.map(row=>{
+    let colIdx = 0;
     const cellsXml = row.map(cell=>{
       const cellText = cell.text || "";
+      const cellTwips = colTwips.slice(colIdx, colIdx+(cell.span||1)).reduce((a,b)=>a+b,0);
+      colIdx += cell.span || 1;
       const spanXml = cell.span > 1 ? `<w:gridSpan w:val="${Math.round(cell.span)}"/>` : "";
       // CT_TcPr order: tcW, gridSpan, hMerge, vMerge, tcBorders, shd, noWrap, tcMar, ..., vAlign.
-      return `<w:tc><w:tcPr>${spanXml}<w:tcBorders>${border}</w:tcBorders>${shd}<w:tcMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p>${textRunsXml(cellText, (isHindi, segText)=>(isHindi ? krutiRunFontsXml() : runFontsXml(segText, null)) + `<w:sz w:val="18"/>`)}</w:p></w:tc>`;
+      return `<w:tc><w:tcPr><w:tcW w:w="${cellTwips}" w:type="dxa"/>${spanXml}<w:tcBorders>${border}</w:tcBorders>${shd}<w:tcMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tcMar></w:tcPr><w:p>${textRunsXml(cellText, (isHindi, segText)=>(isHindi ? krutiRunFontsXml() : runFontsXml(segText, null)) + `<w:sz w:val="18"/>`)}</w:p></w:tc>`;
     }).join("");
     return `<w:tr>${cellsXml}</w:tr>`;
   }).join("");
   // CT_TblPr order: tblW, jc, tblCellSpacing, tblInd, tblBorders, shd, tblLayout, tblCellMar, tblLook.
-  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${border}${hasBorder?`<w:insideH w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/><w:insideV w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/>`:`<w:insideH w:val="nil"/><w:insideV w:val="nil"/>`}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblW w:w="${colTwips.reduce((a,b)=>a+b,0)}" w:type="dxa"/><w:tblBorders>${border}${hasBorder?`<w:insideH w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/><w:insideV w:val="single" w:sz="${borderSize}" w:color="${borderColor}"/>`:`<w:insideH w:val="nil"/><w:insideV w:val="nil"/>`}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
 }
 /* Real ruling-line table with true row/col spans (see
    detectRulingGridTable). Unlike tableBlockXml's auto-width gap-detected
@@ -1589,7 +1616,11 @@ function inlinePictureParagraphXml(im, zipCtx, maxWidthEmu){
 function gridTableBlockXml(block, zipCtx, maxWidthPt){
   let widthsPt = block.colWidthsPt.map(w=>Math.max(0.05,w));
   const sourceWidth = widthsPt.reduce((a,b)=>a+b,0);
-  if(maxWidthPt && sourceWidth > maxWidthPt){
+  // Scale proportionally to the available width in BOTH directions:
+  // borderless detection derives column widths from text extents, which
+  // understates the real table width (often by ~2x) and left columns so
+  // narrow that words wrapped letter by letter.
+  if(maxWidthPt && sourceWidth > 0 && Math.abs(sourceWidth-maxWidthPt) > 1){
     const scale = maxWidthPt/sourceWidth;
     widthsPt = widthsPt.map(w=>w*scale);
   }
@@ -1624,7 +1655,7 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
 
         const jcXml = ["center","right","both","distribute"].includes(cell.align) ? `<w:jc w:val="${cell.align}"/>` : "";
         const vAlignXml = ["center","bottom"].includes(cell.vAlign) ? `<w:vAlign w:val="${cell.vAlign}"/>` : "";
-        const padLeftTwips = Math.max(0, Math.min(31680, Math.round((cell.padLeftPt!=null && isFinite(cell.padLeftPt) ? cell.padLeftPt : 4) * 20)));
+        const padLeftTwips = Math.max(0, Math.min(120, Math.round((cell.padLeftPt!=null && isFinite(cell.padLeftPt) ? cell.padLeftPt : 4) * 20)));
         // Ruling-grid cells carry real per-line runs (built by
         // linesToParagraphs, including any detected hard line breaks
         // between original PDF lines) - use those directly instead of
@@ -1654,7 +1685,7 @@ function gridTableBlockXml(block, zipCtx, maxWidthPt){
       c += cell.colSpan;
     }
     const rowHeightPt=block.rowBounds && block.rowBounds.length>r+1 ? Math.max(1,block.rowBounds[r]-block.rowBounds[r+1]) : null;
-    rowsXml += `<w:tr>${rowHeightPt?`<w:trPr><w:cantSplit/><w:trHeight w:val="${Math.max(1, Math.min(31680, Math.round(rowHeightPt*20)))}" w:hRule="atLeast"/></w:trPr>`:""}${rowXml}</w:tr>`;
+    rowsXml += `<w:tr>${rowXml}</w:tr>`;
   }
   return `<w:tbl><w:tblPr><w:tblW w:w="${totalTwips}" w:type="dxa"/><w:tblBorders>${tableBorders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${rowsXml}</w:tbl>`;
 }
@@ -1664,7 +1695,7 @@ function columnsBlockXml(block){
   const noBorder = `<w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>`;
   const colShade = safeHex6(block.shadeHex);
   const shd = colShade ? `<w:shd w:val="clear" w:fill="${colShade}"/>` : "";
-  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr>${shd}</w:tcPr>${leftXml}</w:tc><w:tc><w:tcPr>${shd}</w:tcPr>${rightXml}</w:tc></w:tr></w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr>${shd}</w:tcPr>${leftXml}</w:tc><w:tc><w:tcPr>${shd}</w:tcPr>${rightXml}</w:tc></w:tr></w:tbl>`;
 }
 /* A vector-drawn rule with no text attached to it (page/section divider,
    e.g. the line under a heading or between report sections) - approximated
@@ -3159,11 +3190,15 @@ function sectPrXml(sizeObj, headerRid, footerRid){
   }
   const fallbackMargin = Math.max(360, Math.min(1417, Math.floor(Math.min(pgW,pgH)/2) - 200));
   const marginTwips = value => Number.isFinite(value) ? Math.max(0,Math.min(31680,Math.round(value*20))) : fallbackMargin;
-  const top=marginTwips(sizeObj && sizeObj.marginTopPt), right=marginTwips(sizeObj && sizeObj.marginRightPt);
-  const bottom=marginTwips(sizeObj && sizeObj.marginBottomPt), left=marginTwips(sizeObj && sizeObj.marginLeftPt);
+  // Symmetric margins at the tighter side: inferred margins are often
+  // lopsided (a QR code at the right edge vs body text at the left),
+  // wasting usable width and pushing dense pages over length.
+  const lr=Math.min(marginTwips(sizeObj && sizeObj.marginLeftPt), marginTwips(sizeObj && sizeObj.marginRightPt));
+  const tb=Math.min(marginTwips(sizeObj && sizeObj.marginTopPt), marginTwips(sizeObj && sizeObj.marginBottomPt));
+  const top=tb, right=lr, bottom=tb, left=lr;
   const refs = (headerRid ? `<w:headerReference w:type="default" r:id="${headerRid}"/>` : "")
     + (footerRid ? `<w:footerReference w:type="default" r:id="${footerRid}"/>` : "");
-  return `<w:sectPr>${refs}<w:pgSz w:w="${pgW}" w:h="${pgH}"${orient}/><w:pgMar w:top="${top}" w:right="${right}" w:bottom="${bottom}" w:left="${left}"/></w:sectPr>`;
+  return `<w:sectPr>${refs}<w:pgSz w:w="${pgW}" w:h="${pgH}"${orient}/><w:pgMar w:top="${top}" w:right="${right}" w:bottom="${bottom}" w:left="${left}" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>`;
 }
 
 function docxPageContentBox(sizeObj){
@@ -3172,8 +3207,9 @@ function docxPageContentBox(sizeObj){
   const pgW=Math.round(widthPt*20), pgH=Math.round(heightPt*20);
   const fallback=Math.max(360,Math.min(1417,Math.floor(Math.min(pgW,pgH)/2)-200))/20;
   const margin = (name)=>Number.isFinite(sizeObj && sizeObj[name]) ? Math.max(0,sizeObj[name]) : fallback;
-  const marginTopPt=margin("marginTopPt"), marginRightPt=margin("marginRightPt");
-  const marginBottomPt=margin("marginBottomPt"), marginLeftPt=margin("marginLeftPt");
+  const lrPt=Math.min(margin("marginLeftPt"), margin("marginRightPt"));
+  const tbPt=Math.min(margin("marginTopPt"), margin("marginBottomPt"));
+  const marginTopPt=tbPt, marginRightPt=lrPt, marginBottomPt=tbPt, marginLeftPt=lrPt;
   return {widthPt,heightPt,marginTopPt,marginRightPt,marginBottomPt,marginLeftPt,usableWidthPt:Math.max(1,widthPt-marginLeftPt-marginRightPt)};
 }
 
@@ -3215,8 +3251,12 @@ function pageLayoutBlockXml(pageBlock, renderBlock){
   const entries=(pageBlock.blocks||[]).map(block=>({block,bounds:pdfBlockBounds(block,pageBlock.pageSize)})).filter(entry=>entry.bounds).sort((a,b)=>a.bounds.top-b.bounds.top);
   const noBorder=`<w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/>`;
   const renderNested=entry=>{
-    const nested=Object.assign({},entry.block,{_availableWidthPt:Math.max(1,entry.bounds.right-entry.bounds.left)});
-    return renderBlock(nested)+(/^(table|gridtable|columns)$/.test(nested.type) ? "<w:p/>" : "");
+    const isTableLike=/^(table|gridtable|columns)$/.test(entry.block.type);
+    const leftIndent=Math.max(0,entry.bounds.left-contentBox.marginLeftPt);
+    const nested=Object.assign({},entry.block,{_availableWidthPt:isTableLike
+      ? Math.max(1,contentBox.usableWidthPt-leftIndent)
+      : Math.max(1,entry.bounds.right-entry.bounds.left)});
+    return renderBlock(nested);
   };
 
   // Blocks sharing a visual baseline belong in one horizontal band. Serializing independent
@@ -3241,8 +3281,11 @@ function pageLayoutBlockXml(pageBlock, renderBlock){
     const sorted=band.entries.slice().sort((a,b)=>a.bounds.left-b.bounds.left);
     if(sorted.length===1){
       const entry=sorted[0];
-      const leftIndent=Math.max(0,entry.bounds.left-contentBox.marginLeftPt);
-      const rightIndent=Math.max(0,contentBox.widthPt-contentBox.marginRightPt-entry.bounds.right);
+      const isCenteredPara=entry.block.type==="paragraph" && entry.block.align==="center";
+      const leftIndent=isCenteredPara ? 0 : Math.max(0,entry.bounds.left-contentBox.marginLeftPt);
+      const isTableLike=/^(table|gridtable|columns)$/.test(entry.block.type);
+      const isCentered=entry.block.type==="paragraph" && entry.block.align==="center";
+      const rightIndent=0;
       // CT_TcMar child order: top, start, left, bottom, end, right.
       return `<w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/><w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="${Math.max(0,Math.round(leftIndent*20))}" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="${Math.max(0,Math.round(rightIndent*20))}" w:type="dxa"/></w:tcMar></w:tcPr>${renderNested(entry)}</w:tc>`;
     }
@@ -3260,18 +3303,18 @@ function pageLayoutBlockXml(pageBlock, renderBlock){
     const widths=segments.map(segment=>Math.max(1,Math.round(segment.width*20)));
     const grid=widths.map(width=>`<w:gridCol w:w="${width}"/>`).join("");
     const cells=segments.map((segment,index)=>`<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/><w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar></w:tcPr>${segment.entry?renderNested(segment.entry):"<w:p/>"}</w:tc>`).join("");
-    const nested=`<w:tbl><w:tblPr><w:tblW w:w="${usableTwips}" w:type="dxa"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${grid}</w:tblGrid><w:tr>${cells}</w:tr></w:tbl><w:p/>`;
+    const nested=`<w:tbl><w:tblPr><w:tblW w:w="${usableTwips}" w:type="dxa"/><w:tblBorders>${noBorder}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${grid}</w:tblGrid><w:tr>${cells}</w:tr></w:tbl>`;
     return `<w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr>${nested}</w:tc>`;
   }
   let rows="";
   if(bands.length){
-    const firstGap=Math.max(0,bands[0].top-contentBox.marginTopPt);
+    const firstGap=Math.min(6,Math.max(0,bands[0].top-contentBox.marginTopPt));
     if(firstGap>0.5) rows+=`<w:tr><w:trPr><w:trHeight w:val="${Math.max(1,Math.min(31680,Math.round(firstGap*20)))}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>`;
     bands.forEach((band,index)=>{
       const next=bands[index+1];
       const sourceHeight=Math.max(1,band.flowBottom-band.top);
-      const slotPt=Math.max(sourceHeight,next ? next.top-band.top : sourceHeight);
-      rows+=`<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${Math.max(1,Math.min(31680,Math.round(slotPt*20)))}" w:hRule="exact"/></w:trPr>${bandContentXml(band)}</w:tr>`;
+      const slotPt=sourceHeight;
+      rows+=`<w:tr>${bandContentXml(band)}</w:tr>`;
     });
   } else {
     rows=`<w:tr><w:tc><w:tcPr><w:tcW w:w="${usableTwips}" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>`;
@@ -3412,7 +3455,19 @@ ${footerRuns ? '<Override PartName="/word/footer1.xml" ContentType="application/
       // fallback only has pixel dimensions, sized via pxToEmu as before -
       // buildPictureXml handles both via widthPt/heightPt vs width/height.
       const {picXml, cx, cy, imgCounter} = buildPictureXml(b, zipCtx, maxWidthEmu);
-      if(b.placement === "anchored" && b.xPt != null){
+      // A horizontally-centered anchored image (company logo under the
+      // header line) renders inline centered instead: anchored with
+      // wrapSquare still overlays the header text in Word/LibreOffice
+      // when it sits inside the page-layout table, while inline flow
+      // places it exactly where the source layout has it - between the
+      // header and the title. Off-center images (QR codes, stamps) keep
+      // true anchored placement.
+      const imgCenterPt = b.xPt != null && b.widthPt ? b.xPt + b.widthPt/2 : null;
+      const isCenteredImage = imgCenterPt != null && contentBox.widthPt &&
+        Math.abs(imgCenterPt - contentBox.widthPt/2) < contentBox.widthPt*0.12 &&
+        (b.widthPt||0) < contentBox.widthPt*0.5;
+      const isWideImage = (b.widthPt||0) > contentBox.usableWidthPt*0.35;
+      if(b.placement === "anchored" && b.xPt != null && !isCenteredImage && !isWideImage){
         // Independently-positioned image (QR code, stamp, small logo) -
         // anchored at its real page-relative x/y (measured from the page
         // edge, matching the page's own dimensions exactly since the
@@ -3422,10 +3477,11 @@ ${footerRuns ? '<Override PartName="/word/footer1.xml" ContentType="application/
         // doesn't collapse their z-order.
         const xEmu = Math.max(0, Math.min(Math.round(b.xPt*12700), Math.round(contentBox.widthPt*12700)-cx));
         const yEmu = Math.max(0, Math.min(Math.round(b.yFromTopPt*12700), Math.round(contentBox.heightPt*12700)-cy));
-        return `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${1000+imgCounter}" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${xEmu}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>${yEmu}</wp:posOffset></wp:positionV><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="${imgCounter}" name="Picture ${imgCounter}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">${picXml}</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`;
+        return `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${1000+imgCounter}" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${xEmu}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>${yEmu}</wp:posOffset></wp:positionV><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="${imgCounter}" name="Picture ${imgCounter}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">${picXml}</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`;
       }
       // Wide banner/logo images behave as normal centered inline content.
-      const jc = b.placement === "centered" ? `<w:pPr><w:jc w:val="center"/></w:pPr>` : "";
+      const jc = (b.placement === "centered" || isCenteredImage) ? `<w:pPr><w:jc w:val="center"/></w:pPr>`
+        : (isWideImage && b.xPt != null && b.xPt > contentBox.widthPt*0.4) ? `<w:pPr><w:jc w:val="right"/></w:pPr>` : "";
       return `<w:p>${jc}<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${imgCounter}" name="Picture ${imgCounter}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">${picXml}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
     }
     if(b.type === "pagebreak"){
@@ -3466,8 +3522,8 @@ ${footerRuns ? '<Override PartName="/word/footer1.xml" ContentType="application/
   zip.folder("word").file("styles.xml",
 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
-<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="0" w:line="170" w:lineRule="auto"/></w:pPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>
 </w:styles>`);
